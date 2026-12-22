@@ -13,5 +13,6 @@ public interface LeaveRequestRepository extends JpaRepository<LeaveRequest, UUID
 
     Page<LeaveRequest> findByEmployeeId(UUID employeeId, Pageable pageable);
     Page<LeaveRequest> findByStatus(String status, Pageable pageable);
+    Page<LeaveRequest> findByEmployeeIdInAndStatus(Collection<UUID> employeeIds, String status, Pageable pageable);
     boolean existsByEmployeeIdAndStatusInAndStartDateLessThanEqualAndEndDateGreaterThanEqual(UUID employeeId, Collection<String> statuses, LocalDate end, LocalDate start);
 }
