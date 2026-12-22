@@ -13,6 +13,9 @@ import com.gesmio.platform.common.exception.ConflictException;
 import com.gesmio.platform.common.exception.ResourceNotFoundException;
 import com.gesmio.platform.common.security.SecurityUtils;
 import com.gesmio.platform.employees.entity.Employee;
+import com.gesmio.platform.employees.entity.ReportingRelationship;
+import com.gesmio.platform.employees.repository.EmployeeRepository;
+import com.gesmio.platform.employees.repository.ReportingRelationshipRepository;
 import com.gesmio.platform.notifications.service.NotificationPublisher;
 import java.time.Duration;
 import java.time.Instant;
@@ -32,15 +35,20 @@ public class AttendanceService {
     private final AttendanceAdjustmentRepository adjustments;
     private final NotificationPublisher notifications;
     private final AuditService audit;
+    private final EmployeeRepository employees;
+    private final ReportingRelationshipRepository reporting;
     private final ZoneId zone;
 
     public AttendanceService(AttendanceRecordRepository records, AttendanceAdjustmentRepository adjustments,
                              NotificationPublisher notifications, AuditService audit,
+                             EmployeeRepository employees, ReportingRelationshipRepository reporting,
                              @Value("${app.timezone}") String timezone) {
         this.records = records;
         this.adjustments = adjustments;
         this.notifications = notifications;
         this.audit = audit;
+        this.employees = employees;
+        this.reporting = reporting;
         this.zone = ZoneId.of(timezone);
     }
 
@@ -110,6 +118,19 @@ public class AttendanceService {
         UUID reviewer = SecurityUtils.currentUserId();
         if (reviewer.equals(a.getRequestedBy()) && !SecurityUtils.hasRole("ADMIN")) {
             throw new BusinessException("You cannot review your own adjustment");
+        }
+        if (!SecurityUtils.isPrivileged()) {
+            Employee manager = employees.findByUserId(reviewer)
+                    .orElseThrow(() -> new BusinessException("No employee profile is linked to this manager account"));
+            AttendanceRecord targetRecord = records.findById(a.getAttendanceRecordId())
+                    .orElseThrow(() -> new ResourceNotFoundException("Attendance record not found"));
+            boolean managesEmployee = reporting.findFirstByEmployeeIdAndEffectiveToIsNull(targetRecord.getEmployeeId())
+                    .map(ReportingRelationship::getManagerEmployeeId)
+                    .filter(manager.getId()::equals)
+                    .isPresent();
+            if (!managesEmployee) {
+                throw new BusinessException("Managers may review adjustments only for their direct reports");
+            }
         }
         a.setStatus(decision);
         a.setReviewedBy(reviewer);

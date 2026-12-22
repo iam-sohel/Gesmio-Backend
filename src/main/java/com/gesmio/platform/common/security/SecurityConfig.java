@@ -87,6 +87,16 @@ public class SecurityConfig {
                         .requestMatchers("/api/v1/recruitment/**")
                         .hasAnyRole("ADMIN", "HR")
 
+                        // Sensitive support/document collections are HR/Admin only.
+                        // Employee self-service remains available under /api/v1/me/**.
+                        .requestMatchers(
+                                HttpMethod.GET,
+                                "/api/v1/support/support-tickets/**",
+                                "/api/v1/support/support-ticket-comments/**",
+                                "/api/v1/documents/documents/**",
+                                "/api/v1/documents/document-permissions/**"
+                        ).hasAnyRole("ADMIN", "HR")
+
                         // Organization and employee read access
                         .requestMatchers(
                                 HttpMethod.GET,
