@@ -11,8 +11,11 @@ import com.gesmio.platform.leave.entity.LeaveRequest;
 import com.gesmio.platform.leave.repository.LeaveRequestRepository;
 import com.gesmio.platform.leave.service.LeaveWorkflowService;
 import jakarta.validation.Valid;
+import java.time.LocalDate;
+import java.time.ZoneId;
 import java.util.List;
 import java.util.UUID;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.domain.Sort;
 import org.springframework.data.web.PageableDefault;
@@ -32,13 +35,16 @@ public class ManagerLeaveController {
     private final LeaveRequestRepository requests;
     private final EmployeeRepository employees;
     private final ReportingRelationshipRepository reporting;
+    private final ZoneId zone;
 
     public ManagerLeaveController(LeaveWorkflowService workflow, LeaveRequestRepository requests,
-                                  EmployeeRepository employees, ReportingRelationshipRepository reporting) {
+                                  EmployeeRepository employees, ReportingRelationshipRepository reporting,
+                                  @Value("${app.timezone}") String timezone) {
         this.workflow = workflow;
         this.requests = requests;
         this.employees = employees;
         this.reporting = reporting;
+        this.zone = ZoneId.of(timezone);
     }
 
     /** HR/Admin see the global queue; managers see only requests from their active direct reports. */
@@ -52,7 +58,7 @@ public class ManagerLeaveController {
         UUID currentUserId = SecurityUtils.currentUserId();
         Employee manager = employees.findByUserId(currentUserId)
                 .orElseThrow(() -> new BusinessException("No employee profile is linked to this manager account"));
-        List<UUID> reportIds = reporting.findByManagerEmployeeIdAndEffectiveToIsNull(manager.getId())
+        List<UUID> reportIds = reporting.findActiveByManagerEmployeeId(manager.getId(), LocalDate.now(zone))
                 .stream().map(r -> r.getEmployeeId()).toList();
         if (reportIds.isEmpty()) {
             return PageResponse.of(org.springframework.data.domain.Page.empty(pageable));
