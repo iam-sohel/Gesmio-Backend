@@ -16,6 +16,8 @@ import com.gesmio.platform.employees.entity.ReportingRelationship;
 import com.gesmio.platform.employees.repository.EmployeeRepository;
 import com.gesmio.platform.employees.repository.ReportingRelationshipRepository;
 import com.gesmio.platform.notifications.service.NotificationPublisher;
+import java.time.LocalDate;
+import java.time.ZoneId;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
@@ -74,7 +76,7 @@ class AttendanceServiceAuthorizationTest {
         when(adjustments.findById(adjustmentId)).thenReturn(Optional.of(adjustment));
         when(employees.findByUserId(managerUserId)).thenReturn(Optional.of(manager));
         when(records.findById(recordId)).thenReturn(Optional.of(record));
-        when(reporting.findFirstByEmployeeIdAndEffectiveToIsNull(employeeId)).thenReturn(Optional.of(relationship));
+        when(reporting.findActiveByEmployeeId(employeeId, LocalDate.now(ZoneId.of("Asia/Kolkata")))).thenReturn(Optional.of(relationship));
 
         assertThrows(BusinessException.class,
                 () -> service.review(adjustmentId, new AdjustmentDecision("APPROVED")));
