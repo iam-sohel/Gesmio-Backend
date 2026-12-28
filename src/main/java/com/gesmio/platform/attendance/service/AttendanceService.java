@@ -124,7 +124,7 @@ public class AttendanceService {
                     .orElseThrow(() -> new BusinessException("No employee profile is linked to this manager account"));
             AttendanceRecord targetRecord = records.findById(a.getAttendanceRecordId())
                     .orElseThrow(() -> new ResourceNotFoundException("Attendance record not found"));
-            boolean managesEmployee = reporting.findFirstByEmployeeIdAndEffectiveToIsNull(targetRecord.getEmployeeId())
+            boolean managesEmployee = reporting.findActiveByEmployeeId(targetRecord.getEmployeeId(), LocalDate.now(zone))
                     .map(ReportingRelationship::getManagerEmployeeId)
                     .filter(manager.getId()::equals)
                     .isPresent();
