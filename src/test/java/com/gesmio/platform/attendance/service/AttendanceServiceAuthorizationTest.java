@@ -105,7 +105,7 @@ class AttendanceServiceAuthorizationTest {
         when(adjustments.findById(adjustmentId)).thenReturn(Optional.of(adjustment));
         when(employees.findByUserId(managerUserId)).thenReturn(Optional.of(manager));
         when(records.findById(recordId)).thenReturn(Optional.of(record));
-        when(reporting.findFirstByEmployeeIdAndEffectiveToIsNull(employeeId)).thenReturn(Optional.of(relationship));
+        when(reporting.findActiveByEmployeeId(employeeId, LocalDate.now(ZoneId.of("Asia/Kolkata")))).thenReturn(Optional.of(relationship));
 
         AttendanceAdjustment reviewed = service.review(adjustmentId, new AdjustmentDecision("REJECTED"));
 
