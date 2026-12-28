@@ -11,6 +11,8 @@ import com.gesmio.platform.employees.repository.ReportingRelationshipRepository;
 import com.gesmio.platform.leave.entity.LeaveRequest;
 import com.gesmio.platform.leave.repository.LeaveRequestRepository;
 import com.gesmio.platform.leave.service.LeaveWorkflowService;
+import java.time.LocalDate;
+import java.time.ZoneId;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
@@ -38,7 +40,7 @@ class ManagerLeaveControllerAuthorizationTest {
         requests = mock(LeaveRequestRepository.class);
         employees = mock(EmployeeRepository.class);
         reporting = mock(ReportingRelationshipRepository.class);
-        controller = new ManagerLeaveController(workflow, requests, employees, reporting);
+        controller = new ManagerLeaveController(workflow, requests, employees, reporting, "Asia/Kolkata");
     }
 
     @AfterEach
@@ -60,7 +62,7 @@ class ManagerLeaveControllerAuthorizationTest {
 
         authenticate(userId, "MANAGER");
         when(employees.findByUserId(userId)).thenReturn(Optional.of(manager));
-        when(reporting.findByManagerEmployeeIdAndEffectiveToIsNull(managerId)).thenReturn(List.of(relationship));
+        when(reporting.findActiveByManagerEmployeeId(managerId, LocalDate.now(ZoneId.of("Asia/Kolkata")))).thenReturn(List.of(relationship));
         when(requests.findByEmployeeIdInAndStatus(List.of(reportId), LeaveWorkflowService.PENDING, pageable))
                 .thenReturn(new PageImpl<>(List.of()));
 
@@ -79,7 +81,7 @@ class ManagerLeaveControllerAuthorizationTest {
 
         authenticate(userId, "MANAGER");
         when(employees.findByUserId(userId)).thenReturn(Optional.of(manager));
-        when(reporting.findByManagerEmployeeIdAndEffectiveToIsNull(manager.getId())).thenReturn(List.of());
+        when(reporting.findActiveByManagerEmployeeId(manager.getId(), LocalDate.now(ZoneId.of("Asia/Kolkata")))).thenReturn(List.of());
 
         var response = controller.pending(pageable);
 
