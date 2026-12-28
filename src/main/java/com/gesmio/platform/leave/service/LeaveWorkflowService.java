@@ -25,8 +25,10 @@ import java.math.BigDecimal;
 import java.time.DayOfWeek;
 import java.time.Instant;
 import java.time.LocalDate;
+import java.time.ZoneId;
 import java.util.List;
 import java.util.UUID;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -49,12 +51,13 @@ public class LeaveWorkflowService {
     private final ReportingRelationshipRepository reporting;
     private final NotificationPublisher notifications;
     private final AuditService audit;
+    private final ZoneId zone;
 
     public LeaveWorkflowService(LeaveRequestRepository requests, LeavePolicyRepository policies,
                                 LeaveBalanceRepository balances, LeaveBalanceTransactionRepository transactions,
                                 LeaveApprovalRepository approvals, EmployeeRepository employees,
                                 ReportingRelationshipRepository reporting, NotificationPublisher notifications,
-                                AuditService audit) {
+                                AuditService audit, @Value("${app.timezone}") String timezone) {
         this.requests = requests;
         this.policies = policies;
         this.balances = balances;
@@ -64,6 +67,7 @@ public class LeaveWorkflowService {
         this.reporting = reporting;
         this.notifications = notifications;
         this.audit = audit;
+        this.zone = ZoneId.of(timezone);
     }
 
     public LeaveRequest apply(Employee employee, ApplyLeaveRequest dto) {
@@ -194,7 +198,7 @@ public class LeaveWorkflowService {
     }
 
     private java.util.Optional<UUID> managerUserId(UUID employeeId) {
-        return reporting.findFirstByEmployeeIdAndEffectiveToIsNull(employeeId)
+        return reporting.findActiveByEmployeeId(employeeId, LocalDate.now(zone))
                 .map(ReportingRelationship::getManagerEmployeeId)
                 .flatMap(employees::findById)
                 .map(Employee::getUserId);
