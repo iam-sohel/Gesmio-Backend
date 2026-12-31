@@ -40,7 +40,7 @@ public class SupportCategoryController {
     public SupportCategory create(@Valid @RequestBody SupportCategory body) { return service.create(body); }
 
     @PutMapping("/{id}")
-    public SupportCategory update(@PathVariable UUID id, @RequestBody SupportCategory body) { return service.update(id, body); }
+    public SupportCategory update(@PathVariable UUID id, @Valid @RequestBody SupportCategory body) { return service.update(id, body); }
 
     @DeleteMapping("/{id}")
     @ResponseStatus(HttpStatus.NO_CONTENT)

@@ -40,7 +40,7 @@ public class MfaCredentialController {
     public MfaCredential create(@Valid @RequestBody MfaCredential body) { return service.create(body); }
 
     @PutMapping("/{id}")
-    public MfaCredential update(@PathVariable UUID id, @RequestBody MfaCredential body) { return service.update(id, body); }
+    public MfaCredential update(@PathVariable UUID id, @Valid @RequestBody MfaCredential body) { return service.update(id, body); }
 
     @DeleteMapping("/{id}")
     @ResponseStatus(HttpStatus.NO_CONTENT)

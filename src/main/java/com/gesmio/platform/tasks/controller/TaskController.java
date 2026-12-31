@@ -40,7 +40,7 @@ public class TaskController {
     public Task create(@Valid @RequestBody Task body) { return service.create(body); }
 
     @PutMapping("/{id}")
-    public Task update(@PathVariable UUID id, @RequestBody Task body) { return service.update(id, body); }
+    public Task update(@PathVariable UUID id, @Valid @RequestBody Task body) { return service.update(id, body); }
 
     @DeleteMapping("/{id}")
     @ResponseStatus(HttpStatus.NO_CONTENT)

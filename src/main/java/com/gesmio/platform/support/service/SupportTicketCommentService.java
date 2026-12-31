@@ -1,10 +1,13 @@
 package com.gesmio.platform.support.service;
 
+
+import com.gesmio.platform.common.security.QueryRequestGuard;
 import com.gesmio.platform.audit.service.AuditService;
 import com.gesmio.platform.common.crud.PageResponse;
 import com.gesmio.platform.common.exception.BadRequestException;
 import com.gesmio.platform.common.exception.ResourceNotFoundException;
 import com.gesmio.platform.common.security.SecurityUtils;
+import com.gesmio.platform.common.security.EntityMutationGuard;
 import com.gesmio.platform.support.entity.SupportTicketComment;
 import com.gesmio.platform.support.repository.SupportTicketCommentRepository;
 import jakarta.persistence.criteria.Path;
@@ -53,6 +56,7 @@ public class SupportTicketCommentService {
 
     @Transactional(readOnly = true)
     public PageResponse<SupportTicketComment> list(Map<String, String> filters, Pageable pageable) {
+        QueryRequestGuard.validate(SupportTicketComment.class, filters, pageable);
         Specification<SupportTicketComment> spec = (root, query, cb) -> {
             List<Predicate> predicates = new ArrayList<>();
             for (Map.Entry<String, String> entry : filters.entrySet()) {
@@ -74,13 +78,8 @@ public class SupportTicketCommentService {
     }
 
     public SupportTicketComment create(SupportTicketComment entity) {
-        BeanWrapper bean = new BeanWrapperImpl(entity);
-        if (bean.isWritableProperty("id")) bean.setPropertyValue("id", null);
         UUID actor = SecurityUtils.currentUserIdOrNull();
-        if (actor != null) for (String property : AUTO_USER_PROPS) {
-            if (bean.isWritableProperty(property) && bean.getPropertyValue(property) == null)
-                bean.setPropertyValue(property, actor);
-        }
+        EntityMutationGuard.prepareForCreate(entity, actor);
         SupportTicketComment saved = repository.save(entity);
         auditService.record("CREATE", "support_ticket_comments", entityId(saved), "SUCCESS");
         return saved;
@@ -88,16 +87,8 @@ public class SupportTicketCommentService {
 
     public SupportTicketComment update(UUID id, SupportTicketComment patch) {
         SupportTicketComment existing = get(id);
-        BeanWrapper source = new BeanWrapperImpl(patch);
-        BeanWrapper target = new BeanWrapperImpl(existing);
-        for (PropertyDescriptor descriptor : source.getPropertyDescriptors()) {
-            String name = descriptor.getName();
-            if (NEVER_COPIED.contains(name) || !source.isReadableProperty(name) || !target.isWritableProperty(name)) continue;
-            Object value = source.getPropertyValue(name);
-            if (value != null) target.setPropertyValue(name, value);
-        }
         UUID actor = SecurityUtils.currentUserIdOrNull();
-        if (actor != null && target.isWritableProperty("updatedBy")) target.setPropertyValue("updatedBy", actor);
+        EntityMutationGuard.copyMutableNonNullProperties(patch, existing, actor);
         SupportTicketComment saved = repository.save(existing);
         auditService.record("UPDATE", "support_ticket_comments", id, "SUCCESS");
         return saved;

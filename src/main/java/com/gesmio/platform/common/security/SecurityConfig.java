@@ -57,12 +57,12 @@ public class SecurityConfig {
                                 "/actuator/info"
                         ).permitAll()
 
-                        // Swagger and OpenAPI documentation
+                        // API documentation is restricted to administrators.
                         .requestMatchers(
                                 "/swagger-ui/**",
                                 "/swagger-ui.html",
                                 "/v3/api-docs/**"
-                        ).permitAll()
+                        ).hasRole("ADMIN")
 
                         // Public authentication endpoint
                         .requestMatchers(
@@ -92,11 +92,16 @@ public class SecurityConfig {
                         .requestMatchers("/api/v1/recruitment/**")
                         .hasAnyRole("ADMIN", "HR")
 
-                        // Organization and employee read access
+                        // Employee and organization records contain internal company data.
+                        .requestMatchers(HttpMethod.GET, "/api/v1/employees/**")
+                        .hasAnyRole("ADMIN", "HR")
+
+                        .requestMatchers(HttpMethod.GET, "/api/v1/organization/**")
+                        .hasAnyRole("ADMIN", "HR", "MANAGER")
+
+                        // Publicly readable to authenticated employees.
                         .requestMatchers(
                                 HttpMethod.GET,
-                                "/api/v1/organization/**",
-                                "/api/v1/employees/**",
                                 "/api/v1/announcements/**",
                                 "/api/v1/leave/leave-policies/**",
                                 "/api/v1/support/support-categories/**"
@@ -254,7 +259,7 @@ public class SecurityConfig {
         );
 
         cfg.setAllowedMethods(
-                List.of("GET", "POST", "PUT", "DELETE", "OPTIONS")
+                List.of("GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS", "HEAD")
         );
 
         cfg.setAllowedHeaders(

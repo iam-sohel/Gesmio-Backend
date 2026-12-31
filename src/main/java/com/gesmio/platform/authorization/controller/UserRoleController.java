@@ -40,7 +40,7 @@ public class UserRoleController {
     public UserRole create(@Valid @RequestBody UserRole body) { return service.create(body); }
 
     @PutMapping("/{id}")
-    public UserRole update(@PathVariable UUID id, @RequestBody UserRole body) { return service.update(id, body); }
+    public UserRole update(@PathVariable UUID id, @Valid @RequestBody UserRole body) { return service.update(id, body); }
 
     @DeleteMapping("/{id}")
     @ResponseStatus(HttpStatus.NO_CONTENT)

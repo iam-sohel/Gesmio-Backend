@@ -40,7 +40,7 @@ public class LeavePolicyController {
     public LeavePolicy create(@Valid @RequestBody LeavePolicy body) { return service.create(body); }
 
     @PutMapping("/{id}")
-    public LeavePolicy update(@PathVariable UUID id, @RequestBody LeavePolicy body) { return service.update(id, body); }
+    public LeavePolicy update(@PathVariable UUID id, @Valid @RequestBody LeavePolicy body) { return service.update(id, body); }
 
     @DeleteMapping("/{id}")
     @ResponseStatus(HttpStatus.NO_CONTENT)

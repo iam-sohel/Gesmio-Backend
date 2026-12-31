@@ -40,7 +40,7 @@ public class EmploymentRecordController {
     public EmploymentRecord create(@Valid @RequestBody EmploymentRecord body) { return service.create(body); }
 
     @PutMapping("/{id}")
-    public EmploymentRecord update(@PathVariable UUID id, @RequestBody EmploymentRecord body) { return service.update(id, body); }
+    public EmploymentRecord update(@PathVariable UUID id, @Valid @RequestBody EmploymentRecord body) { return service.update(id, body); }
 
     @DeleteMapping("/{id}")
     @ResponseStatus(HttpStatus.NO_CONTENT)

@@ -1,10 +1,13 @@
 package com.gesmio.platform.recruitment.service;
 
+
+import com.gesmio.platform.common.security.QueryRequestGuard;
 import com.gesmio.platform.audit.service.AuditService;
 import com.gesmio.platform.common.crud.PageResponse;
 import com.gesmio.platform.common.exception.BadRequestException;
 import com.gesmio.platform.common.exception.ResourceNotFoundException;
 import com.gesmio.platform.common.security.SecurityUtils;
+import com.gesmio.platform.common.security.EntityMutationGuard;
 import com.gesmio.platform.recruitment.entity.CandidateDocument;
 import com.gesmio.platform.recruitment.repository.CandidateDocumentRepository;
 import jakarta.persistence.criteria.Path;
@@ -53,6 +56,7 @@ public class CandidateDocumentService {
 
     @Transactional(readOnly = true)
     public PageResponse<CandidateDocument> list(Map<String, String> filters, Pageable pageable) {
+        QueryRequestGuard.validate(CandidateDocument.class, filters, pageable);
         Specification<CandidateDocument> spec = (root, query, cb) -> {
             List<Predicate> predicates = new ArrayList<>();
             for (Map.Entry<String, String> entry : filters.entrySet()) {
@@ -74,13 +78,8 @@ public class CandidateDocumentService {
     }
 
     public CandidateDocument create(CandidateDocument entity) {
-        BeanWrapper bean = new BeanWrapperImpl(entity);
-        if (bean.isWritableProperty("id")) bean.setPropertyValue("id", null);
         UUID actor = SecurityUtils.currentUserIdOrNull();
-        if (actor != null) for (String property : AUTO_USER_PROPS) {
-            if (bean.isWritableProperty(property) && bean.getPropertyValue(property) == null)
-                bean.setPropertyValue(property, actor);
-        }
+        EntityMutationGuard.prepareForCreate(entity, actor);
         CandidateDocument saved = repository.save(entity);
         auditService.record("CREATE", "candidate_documents", entityId(saved), "SUCCESS");
         return saved;
@@ -88,16 +87,8 @@ public class CandidateDocumentService {
 
     public CandidateDocument update(UUID id, CandidateDocument patch) {
         CandidateDocument existing = get(id);
-        BeanWrapper source = new BeanWrapperImpl(patch);
-        BeanWrapper target = new BeanWrapperImpl(existing);
-        for (PropertyDescriptor descriptor : source.getPropertyDescriptors()) {
-            String name = descriptor.getName();
-            if (NEVER_COPIED.contains(name) || !source.isReadableProperty(name) || !target.isWritableProperty(name)) continue;
-            Object value = source.getPropertyValue(name);
-            if (value != null) target.setPropertyValue(name, value);
-        }
         UUID actor = SecurityUtils.currentUserIdOrNull();
-        if (actor != null && target.isWritableProperty("updatedBy")) target.setPropertyValue("updatedBy", actor);
+        EntityMutationGuard.copyMutableNonNullProperties(patch, existing, actor);
         CandidateDocument saved = repository.save(existing);
         auditService.record("UPDATE", "candidate_documents", id, "SUCCESS");
         return saved;

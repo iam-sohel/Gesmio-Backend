@@ -40,7 +40,7 @@ public class JobApplicationController {
     public JobApplication create(@Valid @RequestBody JobApplication body) { return service.create(body); }
 
     @PutMapping("/{id}")
-    public JobApplication update(@PathVariable UUID id, @RequestBody JobApplication body) { return service.update(id, body); }
+    public JobApplication update(@PathVariable UUID id, @Valid @RequestBody JobApplication body) { return service.update(id, body); }
 
     @DeleteMapping("/{id}")
     @ResponseStatus(HttpStatus.NO_CONTENT)

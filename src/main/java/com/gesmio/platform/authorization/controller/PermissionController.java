@@ -40,7 +40,7 @@ public class PermissionController {
     public Permission create(@Valid @RequestBody Permission body) { return service.create(body); }
 
     @PutMapping("/{id}")
-    public Permission update(@PathVariable UUID id, @RequestBody Permission body) { return service.update(id, body); }
+    public Permission update(@PathVariable UUID id, @Valid @RequestBody Permission body) { return service.update(id, body); }
 
     @DeleteMapping("/{id}")
     @ResponseStatus(HttpStatus.NO_CONTENT)

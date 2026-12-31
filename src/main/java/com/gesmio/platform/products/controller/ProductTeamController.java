@@ -40,7 +40,7 @@ public class ProductTeamController {
     public ProductTeam create(@Valid @RequestBody ProductTeam body) { return service.create(body); }
 
     @PutMapping("/{id}")
-    public ProductTeam update(@PathVariable UUID id, @RequestBody ProductTeam body) { return service.update(id, body); }
+    public ProductTeam update(@PathVariable UUID id, @Valid @RequestBody ProductTeam body) { return service.update(id, body); }
 
     @DeleteMapping("/{id}")
     @ResponseStatus(HttpStatus.NO_CONTENT)

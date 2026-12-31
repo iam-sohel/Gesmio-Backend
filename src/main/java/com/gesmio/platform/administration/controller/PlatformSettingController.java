@@ -40,7 +40,7 @@ public class PlatformSettingController {
     public PlatformSetting create(@Valid @RequestBody PlatformSetting body) { return service.create(body); }
 
     @PutMapping("/{id}")
-    public PlatformSetting update(@PathVariable UUID id, @RequestBody PlatformSetting body) { return service.update(id, body); }
+    public PlatformSetting update(@PathVariable UUID id, @Valid @RequestBody PlatformSetting body) { return service.update(id, body); }
 
     @DeleteMapping("/{id}")
     @ResponseStatus(HttpStatus.NO_CONTENT)

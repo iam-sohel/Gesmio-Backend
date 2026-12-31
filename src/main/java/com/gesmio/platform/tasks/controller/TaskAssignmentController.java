@@ -40,7 +40,7 @@ public class TaskAssignmentController {
     public TaskAssignment create(@Valid @RequestBody TaskAssignment body) { return service.create(body); }
 
     @PutMapping("/{id}")
-    public TaskAssignment update(@PathVariable UUID id, @RequestBody TaskAssignment body) { return service.update(id, body); }
+    public TaskAssignment update(@PathVariable UUID id, @Valid @RequestBody TaskAssignment body) { return service.update(id, body); }
 
     @DeleteMapping("/{id}")
     @ResponseStatus(HttpStatus.NO_CONTENT)

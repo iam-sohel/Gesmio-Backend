@@ -40,7 +40,7 @@ public class ProjectController {
     public Project create(@Valid @RequestBody Project body) { return service.create(body); }
 
     @PutMapping("/{id}")
-    public Project update(@PathVariable UUID id, @RequestBody Project body) { return service.update(id, body); }
+    public Project update(@PathVariable UUID id, @Valid @RequestBody Project body) { return service.update(id, body); }
 
     @DeleteMapping("/{id}")
     @ResponseStatus(HttpStatus.NO_CONTENT)

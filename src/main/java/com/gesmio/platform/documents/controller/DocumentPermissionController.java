@@ -40,7 +40,7 @@ public class DocumentPermissionController {
     public DocumentPermission create(@Valid @RequestBody DocumentPermission body) { return service.create(body); }
 
     @PutMapping("/{id}")
-    public DocumentPermission update(@PathVariable UUID id, @RequestBody DocumentPermission body) { return service.update(id, body); }
+    public DocumentPermission update(@PathVariable UUID id, @Valid @RequestBody DocumentPermission body) { return service.update(id, body); }
 
     @DeleteMapping("/{id}")
     @ResponseStatus(HttpStatus.NO_CONTENT)

@@ -4,11 +4,13 @@ package com.gesmio.platform.identity.auth;
 import com.gesmio.platform.audit.service.AuditService;
 import com.gesmio.platform.common.exception.BadRequestException;
 import com.gesmio.platform.common.security.SecurityUtils;
+import com.gesmio.platform.common.security.LoginRateLimitService;
 import com.gesmio.platform.identity.entity.User;
 import com.gesmio.platform.identity.repository.UserRepository;
 import com.gesmio.platform.identity.repository.SessionRepository;
 
 import jakarta.validation.Valid;
+import jakarta.servlet.http.HttpServletRequest;
 import jakarta.validation.constraints.Email;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.Size;
@@ -44,19 +46,22 @@ public class AuthController {
     private final PasswordEncoder encoder;
     private final AuditService audit;
     private final SessionRepository sessions;
+    private final LoginRateLimitService loginRateLimit;
 
     public AuthController(
             AuthService authService,
             UserRepository users,
             PasswordEncoder encoder,
             AuditService audit,
-            SessionRepository sessions
+            SessionRepository sessions,
+            LoginRateLimitService loginRateLimit
     ) {
         this.authService = authService;
         this.users = users;
         this.encoder = encoder;
         this.audit = audit;
         this.sessions = sessions;
+        this.loginRateLimit = loginRateLimit;
     }
 
     /**
@@ -64,12 +69,17 @@ public class AuthController {
      */
     @PostMapping("/login")
     public AuthService.LoginResult login(
-            @Valid @RequestBody LoginRequest request
+            @Valid @RequestBody LoginRequest request,
+            HttpServletRequest httpRequest
     ) {
-        return authService.login(
+        String remoteAddress = httpRequest.getRemoteAddr();
+        loginRateLimit.assertAllowed(request.email(), remoteAddress);
+        AuthService.LoginResult result = authService.login(
                 request.email(),
                 request.password()
         );
+        loginRateLimit.clearAfterSuccessfulLogin(request.email(), remoteAddress);
+        return result;
     }
 
     /**
@@ -92,7 +102,8 @@ public class AuthController {
     ) {
         User user = users.findById(
                 SecurityUtils.currentUserId()
-        ).orElseThrow();
+        ).orElseThrow(() -> new com.gesmio.platform.common.exception.ResourceNotFoundException(
+                "Authenticated user not found"));
 
         if (!encoder.matches(
                 request.currentPassword(),

@@ -40,7 +40,7 @@ public class JobOpeningController {
     public JobOpening create(@Valid @RequestBody JobOpening body) { return service.create(body); }
 
     @PutMapping("/{id}")
-    public JobOpening update(@PathVariable UUID id, @RequestBody JobOpening body) { return service.update(id, body); }
+    public JobOpening update(@PathVariable UUID id, @Valid @RequestBody JobOpening body) { return service.update(id, body); }
 
     @DeleteMapping("/{id}")
     @ResponseStatus(HttpStatus.NO_CONTENT)
