@@ -67,6 +67,10 @@ public class LeaveWorkflowService {
     }
 
     public LeaveRequest apply(Employee employee, ApplyLeaveRequest dto) {
+        // Serialize leave submissions for the same employee so overlap and balance
+        // checks cannot both pass concurrently.
+        final Employee lockedEmployee = employees.findForUpdate(employee.getId())
+                .orElseThrow(() -> new ResourceNotFoundException("Employee not found"));
         if (dto.endDate().isBefore(dto.startDate())) {
             throw new BusinessException("End date cannot be before start date");
         }
@@ -87,17 +91,17 @@ public class LeaveWorkflowService {
             throw new BusinessException("A leave request cannot span two calendar years; submit two requests");
         }
         boolean overlap = requests.existsByEmployeeIdAndStatusInAndStartDateLessThanEqualAndEndDateGreaterThanEqual(
-                employee.getId(), List.of(PENDING, APPROVED), dto.endDate(), dto.startDate());
+                lockedEmployee.getId(), List.of(PENDING, APPROVED), dto.endDate(), dto.startDate());
         if (overlap) {
             throw new BusinessException("You already have a pending or approved leave overlapping these dates");
         }
-        LeaveBalance balance = ensureBalance(employee.getId(), policy, dto.startDate().getYear());
+        LeaveBalance balance = ensureBalance(lockedEmployee.getId(), policy, dto.startDate().getYear());
         if (Boolean.TRUE.equals(policy.getIsPaid()) && balance.getAvailableDays().compareTo(days) < 0) {
             throw new BusinessException("Insufficient leave balance: available " + balance.getAvailableDays()
                     + ", requested " + days);
         }
         LeaveRequest request = new LeaveRequest();
-        request.setEmployeeId(employee.getId());
+        request.setEmployeeId(lockedEmployee.getId());
         request.setLeavePolicyId(policy.getId());
         request.setStartDate(dto.startDate());
         request.setEndDate(dto.endDate());
@@ -106,8 +110,8 @@ public class LeaveWorkflowService {
         request.setStatus(PENDING);
         final LeaveRequest saved = requests.save(request);
 
-        managerUserId(employee.getId()).ifPresent(managerUser -> notifications.notify(managerUser, "LEAVE_REQUEST",
-                "New leave request", employee.getEmployeeCode() + " requested " + days + " day(s) from "
+        managerUserId(lockedEmployee.getId()).ifPresent(managerUser -> notifications.notify(managerUser, "LEAVE_REQUEST",
+                "New leave request", lockedEmployee.getEmployeeCode() + " requested " + days + " day(s) from "
                         + dto.startDate() + " to " + dto.endDate(), "leave_requests", saved.getId()));
         audit.record("LEAVE_APPLY", "leave_requests", saved.getId(), "SUCCESS");
         return saved;
@@ -118,12 +122,14 @@ public class LeaveWorkflowService {
         if (!decision.equals(APPROVED) && !decision.equals(REJECTED)) {
             throw new BusinessException("decision must be APPROVED or REJECTED");
         }
-        LeaveRequest request = find(requestId);
+        LeaveRequest request = requests.findForUpdate(requestId)
+                .orElseThrow(() -> new ResourceNotFoundException("Leave request not found: " + requestId));
         if (!PENDING.equals(request.getStatus())) {
             throw new BusinessException("Only PENDING requests can be decided (current: " + request.getStatus() + ")");
         }
         UUID approverUser = SecurityUtils.currentUserId();
-        Employee requester = employees.findById(request.getEmployeeId()).orElseThrow();
+        Employee requester = employees.findForUpdate(request.getEmployeeId())
+                .orElseThrow(() -> new ResourceNotFoundException("Employee not found"));
         if (approverUser.equals(requester.getUserId()) && !SecurityUtils.hasRole("ADMIN")) {
             throw new BusinessException("You cannot decide your own leave request");
         }
@@ -159,7 +165,10 @@ public class LeaveWorkflowService {
     }
 
     public LeaveRequest cancel(Employee employee, UUID requestId) {
-        LeaveRequest request = find(requestId);
+        LeaveRequest request = requests.findForUpdate(requestId)
+                .orElseThrow(() -> new ResourceNotFoundException("Leave request not found: " + requestId));
+        employee = employees.findForUpdate(employee.getId())
+                .orElseThrow(() -> new ResourceNotFoundException("Employee not found"));
         if (!request.getEmployeeId().equals(employee.getId())) {
             throw new ResourceNotFoundException("Leave request not found: " + requestId);
         }
@@ -201,7 +210,7 @@ public class LeaveWorkflowService {
     }
 
     private LeaveBalance ensureBalance(UUID employeeId, LeavePolicy policy, int year) {
-        return balances.findByEmployeeIdAndLeavePolicyIdAndLeaveYear(employeeId, policy.getId(), year)
+        return balances.findForUpdate(employeeId, policy.getId(), year)
                 .orElseGet(() -> {
                     LeaveBalance b = new LeaveBalance();
                     b.setEmployeeId(employeeId);

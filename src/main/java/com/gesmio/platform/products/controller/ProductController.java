@@ -40,7 +40,7 @@ public class ProductController {
     public Product create(@Valid @RequestBody Product body) { return service.create(body); }
 
     @PutMapping("/{id}")
-    public Product update(@PathVariable UUID id, @RequestBody Product body) { return service.update(id, body); }
+    public Product update(@PathVariable UUID id, @Valid @RequestBody Product body) { return service.update(id, body); }
 
     @DeleteMapping("/{id}")
     @ResponseStatus(HttpStatus.NO_CONTENT)

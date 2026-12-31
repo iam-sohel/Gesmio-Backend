@@ -40,7 +40,7 @@ public class MilestoneController {
     public Milestone create(@Valid @RequestBody Milestone body) { return service.create(body); }
 
     @PutMapping("/{id}")
-    public Milestone update(@PathVariable UUID id, @RequestBody Milestone body) { return service.update(id, body); }
+    public Milestone update(@PathVariable UUID id, @Valid @RequestBody Milestone body) { return service.update(id, body); }
 
     @DeleteMapping("/{id}")
     @ResponseStatus(HttpStatus.NO_CONTENT)

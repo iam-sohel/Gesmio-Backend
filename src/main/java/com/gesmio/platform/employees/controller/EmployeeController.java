@@ -40,7 +40,7 @@ public class EmployeeController {
     public Employee create(@Valid @RequestBody Employee body) { return service.create(body); }
 
     @PutMapping("/{id}")
-    public Employee update(@PathVariable UUID id, @RequestBody Employee body) { return service.update(id, body); }
+    public Employee update(@PathVariable UUID id, @Valid @RequestBody Employee body) { return service.update(id, body); }
 
     @DeleteMapping("/{id}")
     @ResponseStatus(HttpStatus.NO_CONTENT)

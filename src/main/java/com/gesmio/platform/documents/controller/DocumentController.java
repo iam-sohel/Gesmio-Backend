@@ -40,7 +40,7 @@ public class DocumentController {
     public Document create(@Valid @RequestBody Document body) { return service.create(body); }
 
     @PutMapping("/{id}")
-    public Document update(@PathVariable UUID id, @RequestBody Document body) { return service.update(id, body); }
+    public Document update(@PathVariable UUID id, @Valid @RequestBody Document body) { return service.update(id, body); }
 
     @DeleteMapping("/{id}")
     @ResponseStatus(HttpStatus.NO_CONTENT)

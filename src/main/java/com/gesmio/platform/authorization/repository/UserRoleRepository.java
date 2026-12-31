@@ -9,4 +9,10 @@ import org.springframework.data.jpa.repository.JpaSpecificationExecutor;
 public interface UserRoleRepository extends JpaRepository<UserRole, UUID>, JpaSpecificationExecutor<UserRole> {
 
     List<UserRole> findByUserIdAndRevokedAtIsNull(UUID userId);
+
+    List<UserRole> findByRoleIdAndRevokedAtIsNull(UUID roleId);
+
+    boolean existsByRoleIdAndRevokedAtIsNull(UUID roleId);
+
+    boolean existsByRoleId(UUID roleId);
 }

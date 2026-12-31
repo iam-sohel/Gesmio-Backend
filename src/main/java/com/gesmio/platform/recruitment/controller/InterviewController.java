@@ -40,7 +40,7 @@ public class InterviewController {
     public Interview create(@Valid @RequestBody Interview body) { return service.create(body); }
 
     @PutMapping("/{id}")
-    public Interview update(@PathVariable UUID id, @RequestBody Interview body) { return service.update(id, body); }
+    public Interview update(@PathVariable UUID id, @Valid @RequestBody Interview body) { return service.update(id, body); }
 
     @DeleteMapping("/{id}")
     @ResponseStatus(HttpStatus.NO_CONTENT)

@@ -40,7 +40,7 @@ public class DesignationController {
     public Designation create(@Valid @RequestBody Designation body) { return service.create(body); }
 
     @PutMapping("/{id}")
-    public Designation update(@PathVariable UUID id, @RequestBody Designation body) { return service.update(id, body); }
+    public Designation update(@PathVariable UUID id, @Valid @RequestBody Designation body) { return service.update(id, body); }
 
     @DeleteMapping("/{id}")
     @ResponseStatus(HttpStatus.NO_CONTENT)

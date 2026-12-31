@@ -6,6 +6,7 @@ import com.gesmio.platform.attendance.entity.AttendanceAdjustment;
 import com.gesmio.platform.attendance.entity.AttendanceRecord;
 import com.gesmio.platform.attendance.service.AttendanceService;
 import com.gesmio.platform.common.crud.PageResponse;
+import com.gesmio.platform.common.exception.BadRequestException;
 import com.gesmio.platform.employees.service.CurrentEmployeeService;
 import jakarta.validation.Valid;
 import java.time.LocalDate;
@@ -36,7 +37,7 @@ public class MeAttendanceController {
 
     @PostMapping("/check-in")
     @ResponseStatus(HttpStatus.CREATED)
-    public AttendanceRecord checkIn(@RequestBody(required = false) CheckInRequest body) {
+    public AttendanceRecord checkIn(@Valid @RequestBody(required = false) CheckInRequest body) {
         return service.checkIn(currentEmployee.require(), body != null ? body.workMode() : null);
     }
 
@@ -51,9 +52,12 @@ public class MeAttendanceController {
             @RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate from,
             @RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate to,
             @PageableDefault(size = 31, sort = "attendanceDate", direction = Sort.Direction.DESC) Pageable pageable) {
-        LocalDate today = LocalDate.now();
+        LocalDate today = service.today();
         LocalDate start = from != null ? from : today.withDayOfMonth(1);
         LocalDate end = to != null ? to : today.withDayOfMonth(today.lengthOfMonth());
+        if (end.isBefore(start)) {
+            throw new BadRequestException("The 'to' date cannot be before the 'from' date");
+        }
         return service.history(currentEmployee.require(), start, end, pageable);
     }
 

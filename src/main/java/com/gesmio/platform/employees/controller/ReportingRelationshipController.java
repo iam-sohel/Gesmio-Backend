@@ -40,7 +40,7 @@ public class ReportingRelationshipController {
     public ReportingRelationship create(@Valid @RequestBody ReportingRelationship body) { return service.create(body); }
 
     @PutMapping("/{id}")
-    public ReportingRelationship update(@PathVariable UUID id, @RequestBody ReportingRelationship body) { return service.update(id, body); }
+    public ReportingRelationship update(@PathVariable UUID id, @Valid @RequestBody ReportingRelationship body) { return service.update(id, body); }
 
     @DeleteMapping("/{id}")
     @ResponseStatus(HttpStatus.NO_CONTENT)

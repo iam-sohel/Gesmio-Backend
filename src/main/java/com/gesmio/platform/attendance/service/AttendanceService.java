@@ -21,6 +21,7 @@ import java.time.ZoneId;
 import java.util.UUID;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.data.domain.Pageable;
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -44,6 +45,10 @@ public class AttendanceService {
         this.zone = ZoneId.of(timezone);
     }
 
+    public LocalDate today() {
+        return LocalDate.now(zone);
+    }
+
     public AttendanceRecord checkIn(Employee employee, String workMode) {
         LocalDate today = LocalDate.now(zone);
         if (records.findByEmployeeIdAndAttendanceDate(employee.getId(), today).isPresent()) {
@@ -55,16 +60,29 @@ public class AttendanceService {
         r.setWorkMode(workMode != null && !workMode.isBlank() ? workMode.toUpperCase() : "OFFICE");
         r.setCheckInAt(Instant.now());
         r.setStatus("PRESENT");
-        return records.save(r);
+        try {
+            // Flush here so a concurrent duplicate check-in is translated to a
+            // deterministic conflict response rather than an unexpected 500.
+            return records.saveAndFlush(r);
+        } catch (DataIntegrityViolationException ex) {
+            throw new ConflictException("Already checked in today");
+        }
     }
 
     public AttendanceRecord checkOut(Employee employee) {
-        AttendanceRecord r = records.findByEmployeeIdAndAttendanceDate(employee.getId(), LocalDate.now(zone))
+        AttendanceRecord r = records.findForUpdate(employee.getId(), LocalDate.now(zone))
                 .orElseThrow(() -> new BusinessException("You have not checked in today"));
         if (r.getCheckOutAt() != null) {
             throw new ConflictException("Already checked out today");
         }
-        r.setCheckOutAt(Instant.now());
+        if (r.getCheckInAt() == null) {
+            throw new BusinessException("Attendance record has no check-in timestamp; request an HR correction");
+        }
+        Instant checkOutAt = Instant.now();
+        if (r.getCheckInAt() != null && checkOutAt.isBefore(r.getCheckInAt())) {
+            throw new BusinessException("Check-out time cannot be before check-in time");
+        }
+        r.setCheckOutAt(checkOutAt);
         r.setTotalWorkMinutes(minutes(r.getCheckInAt(), r.getCheckOutAt()));
         return r;
     }
@@ -82,6 +100,12 @@ public class AttendanceService {
         }
         if (dto.newCheckInAt() == null && dto.newCheckOutAt() == null) {
             throw new BusinessException("Provide newCheckInAt and/or newCheckOutAt");
+        }
+        Instant effectiveCheckIn = dto.newCheckInAt() != null ? dto.newCheckInAt() : record.getCheckInAt();
+        Instant effectiveCheckOut = dto.newCheckOutAt() != null ? dto.newCheckOutAt() : record.getCheckOutAt();
+        if (effectiveCheckIn != null && effectiveCheckOut != null
+                && effectiveCheckOut.isBefore(effectiveCheckIn)) {
+            throw new BusinessException("Adjusted check-out cannot be before check-in");
         }
         AttendanceAdjustment a = new AttendanceAdjustment();
         a.setAttendanceRecordId(record.getId());
@@ -102,7 +126,7 @@ public class AttendanceService {
         if (!decision.equals("APPROVED") && !decision.equals("REJECTED")) {
             throw new BusinessException("decision must be APPROVED or REJECTED");
         }
-        AttendanceAdjustment a = adjustments.findById(adjustmentId)
+        AttendanceAdjustment a = adjustments.findForUpdate(adjustmentId)
                 .orElseThrow(() -> new ResourceNotFoundException("Adjustment not found"));
         if (!"PENDING".equals(a.getStatus())) {
             throw new BusinessException("Adjustment already " + a.getStatus());
@@ -114,7 +138,8 @@ public class AttendanceService {
         a.setStatus(decision);
         a.setReviewedBy(reviewer);
         if (decision.equals("APPROVED")) {
-            AttendanceRecord r = records.findById(a.getAttendanceRecordId()).orElseThrow();
+            AttendanceRecord r = records.findByIdForUpdate(a.getAttendanceRecordId())
+                    .orElseThrow(() -> new ResourceNotFoundException("Attendance record not found"));
             if (a.getNewCheckInAt() != null) {
                 r.setCheckInAt(a.getNewCheckInAt());
             }

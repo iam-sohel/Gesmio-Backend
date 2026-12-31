@@ -6,6 +6,7 @@ import com.gesmio.platform.common.exception.ConflictException;
 import com.gesmio.platform.common.exception.ResourceNotFoundException;
 import com.gesmio.platform.identity.entity.User;
 import com.gesmio.platform.identity.repository.UserRepository;
+import com.gesmio.platform.identity.repository.SessionRepository;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.Email;
 import jakarta.validation.constraints.NotBlank;
@@ -53,11 +54,14 @@ public class UserController {
     private final UserRepository users;
     private final PasswordEncoder encoder;
     private final AuditService audit;
+    private final SessionRepository sessions;
 
-    public UserController(UserRepository users, PasswordEncoder encoder, AuditService audit) {
+    public UserController(UserRepository users, PasswordEncoder encoder, AuditService audit,
+                          SessionRepository sessions) {
         this.users = users;
         this.encoder = encoder;
         this.audit = audit;
+        this.sessions = sessions;
     }
 
     @GetMapping
@@ -92,14 +96,20 @@ public class UserController {
     @PutMapping("/{id}")
     public UserResponse update(@PathVariable UUID id, @Valid @RequestBody UpdateUserRequest request) {
         User user = find(id);
+        boolean identityChanged = false;
         if (request.email() != null && !request.email().equalsIgnoreCase(user.getEmail())) {
+            identityChanged = true;
             if (users.existsByEmailIgnoreCase(request.email())) {
                 throw new ConflictException("Email already registered");
             }
             user.setEmail(request.email().trim());
         }
-        if (request.status() != null) {
+        if (request.status() != null && !request.status().equalsIgnoreCase(user.getStatus())) {
             user.setStatus(request.status());
+            identityChanged = true;
+        }
+        if (identityChanged) {
+            sessions.deleteByUserId(id);
         }
         audit.record("UPDATE", "users", id, "SUCCESS");
         return UserResponse.from(user);
@@ -110,15 +120,19 @@ public class UserController {
     public void resetPassword(@PathVariable UUID id, @Valid @RequestBody ResetPasswordRequest request) {
         User user = find(id);
         user.setPasswordHash(encoder.encode(request.newPassword()));
+        sessions.deleteByUserId(id);
         audit.record("RESET_PASSWORD", "users", id, "SUCCESS");
     }
 
     @DeleteMapping("/{id}")
     @ResponseStatus(HttpStatus.NO_CONTENT)
     public void delete(@PathVariable UUID id) {
-        users.delete(find(id));
-        users.flush();
-        audit.record("DELETE", "users", id, "SUCCESS");
+        User user = find(id);
+        // Users are referenced by audit, employee and authorization records.
+        // Deactivate instead of physically deleting and breaking referential history.
+        user.setStatus("INACTIVE");
+        sessions.deleteByUserId(id);
+        audit.record("DEACTIVATE", "users", id, "SUCCESS");
     }
 
     private User find(UUID id) {

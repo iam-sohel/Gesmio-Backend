@@ -40,7 +40,7 @@ public class RolePermissionController {
     public RolePermission create(@Valid @RequestBody RolePermission body) { return service.create(body); }
 
     @PutMapping("/{id}")
-    public RolePermission update(@PathVariable UUID id, @RequestBody RolePermission body) { return service.update(id, body); }
+    public RolePermission update(@PathVariable UUID id, @Valid @RequestBody RolePermission body) { return service.update(id, body); }
 
     @DeleteMapping("/{id}")
     @ResponseStatus(HttpStatus.NO_CONTENT)

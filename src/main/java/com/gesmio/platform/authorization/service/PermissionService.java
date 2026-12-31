@@ -1,12 +1,19 @@
 package com.gesmio.platform.authorization.service;
 
+
+import com.gesmio.platform.common.security.QueryRequestGuard;
 import com.gesmio.platform.audit.service.AuditService;
 import com.gesmio.platform.common.crud.PageResponse;
 import com.gesmio.platform.common.exception.BadRequestException;
+import com.gesmio.platform.common.exception.BusinessException;
 import com.gesmio.platform.common.exception.ResourceNotFoundException;
 import com.gesmio.platform.common.security.SecurityUtils;
+import com.gesmio.platform.common.security.EntityMutationGuard;
 import com.gesmio.platform.authorization.entity.Permission;
 import com.gesmio.platform.authorization.repository.PermissionRepository;
+import com.gesmio.platform.authorization.repository.RolePermissionRepository;
+import com.gesmio.platform.authorization.repository.UserRoleRepository;
+import com.gesmio.platform.identity.repository.SessionRepository;
 import jakarta.persistence.criteria.Path;
 import jakarta.persistence.criteria.Predicate;
 import java.beans.PropertyDescriptor;
@@ -45,14 +52,23 @@ public class PermissionService {
 
     private final PermissionRepository repository;
     private final AuditService auditService;
+    private final RolePermissionRepository rolePermissions;
+    private final UserRoleRepository userRoles;
+    private final SessionRepository sessions;
 
-    public PermissionService(PermissionRepository repository, AuditService auditService) {
+    public PermissionService(PermissionRepository repository, AuditService auditService,
+                             RolePermissionRepository rolePermissions, UserRoleRepository userRoles,
+                             SessionRepository sessions) {
         this.repository = repository;
         this.auditService = auditService;
+        this.rolePermissions = rolePermissions;
+        this.userRoles = userRoles;
+        this.sessions = sessions;
     }
 
     @Transactional(readOnly = true)
     public PageResponse<Permission> list(Map<String, String> filters, Pageable pageable) {
+        QueryRequestGuard.validate(Permission.class, filters, pageable);
         Specification<Permission> spec = (root, query, cb) -> {
             List<Predicate> predicates = new ArrayList<>();
             for (Map.Entry<String, String> entry : filters.entrySet()) {
@@ -74,13 +90,8 @@ public class PermissionService {
     }
 
     public Permission create(Permission entity) {
-        BeanWrapper bean = new BeanWrapperImpl(entity);
-        if (bean.isWritableProperty("id")) bean.setPropertyValue("id", null);
         UUID actor = SecurityUtils.currentUserIdOrNull();
-        if (actor != null) for (String property : AUTO_USER_PROPS) {
-            if (bean.isWritableProperty(property) && bean.getPropertyValue(property) == null)
-                bean.setPropertyValue(property, actor);
-        }
+        EntityMutationGuard.prepareForCreate(entity, actor);
         Permission saved = repository.save(entity);
         auditService.record("CREATE", "permissions", entityId(saved), "SUCCESS");
         return saved;
@@ -88,26 +99,36 @@ public class PermissionService {
 
     public Permission update(UUID id, Permission patch) {
         Permission existing = get(id);
-        BeanWrapper source = new BeanWrapperImpl(patch);
-        BeanWrapper target = new BeanWrapperImpl(existing);
-        for (PropertyDescriptor descriptor : source.getPropertyDescriptors()) {
-            String name = descriptor.getName();
-            if (NEVER_COPIED.contains(name) || !source.isReadableProperty(name) || !target.isWritableProperty(name)) continue;
-            Object value = source.getPropertyValue(name);
-            if (value != null) target.setPropertyValue(name, value);
-        }
         UUID actor = SecurityUtils.currentUserIdOrNull();
-        if (actor != null && target.isWritableProperty("updatedBy")) target.setPropertyValue("updatedBy", actor);
+        EntityMutationGuard.copyMutableNonNullProperties(patch, existing, actor);
         Permission saved = repository.save(existing);
+        revokePermissionSessions(id);
         auditService.record("UPDATE", "permissions", id, "SUCCESS");
         return saved;
     }
 
     public void delete(UUID id) {
         Permission existing = get(id);
+        if (rolePermissions.existsByPermissionId(id)) {
+            throw new BusinessException("Permission is assigned to one or more roles; remove role assignments first.");
+        }
+        revokePermissionSessions(id);
         repository.delete(existing);
         repository.flush();
         auditService.record("DELETE", "permissions", id, "SUCCESS");
+    }
+
+    private void revokePermissionSessions(UUID permissionId) {
+        List<UUID> roleIds = rolePermissions.findByPermissionId(permissionId).stream()
+                .map(com.gesmio.platform.authorization.entity.RolePermission::getRoleId)
+                .distinct().toList();
+        List<UUID> userIds = roleIds.stream()
+                .flatMap(roleId -> userRoles.findByRoleIdAndRevokedAtIsNull(roleId).stream())
+                .map(com.gesmio.platform.authorization.entity.UserRole::getUserId)
+                .distinct().toList();
+        if (!userIds.isEmpty()) {
+            sessions.deleteByUserIdIn(userIds);
+        }
     }
 
     private UUID entityId(Permission entity) {

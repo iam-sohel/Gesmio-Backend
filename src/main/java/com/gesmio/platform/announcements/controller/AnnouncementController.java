@@ -40,7 +40,7 @@ public class AnnouncementController {
     public Announcement create(@Valid @RequestBody Announcement body) { return service.create(body); }
 
     @PutMapping("/{id}")
-    public Announcement update(@PathVariable UUID id, @RequestBody Announcement body) { return service.update(id, body); }
+    public Announcement update(@PathVariable UUID id, @Valid @RequestBody Announcement body) { return service.update(id, body); }
 
     @DeleteMapping("/{id}")
     @ResponseStatus(HttpStatus.NO_CONTENT)

@@ -40,7 +40,7 @@ public class DepartmentController {
     public Department create(@Valid @RequestBody Department body) { return service.create(body); }
 
     @PutMapping("/{id}")
-    public Department update(@PathVariable UUID id, @RequestBody Department body) { return service.update(id, body); }
+    public Department update(@PathVariable UUID id, @Valid @RequestBody Department body) { return service.update(id, body); }
 
     @DeleteMapping("/{id}")
     @ResponseStatus(HttpStatus.NO_CONTENT)
