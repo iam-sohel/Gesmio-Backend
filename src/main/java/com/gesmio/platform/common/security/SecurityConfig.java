@@ -2,6 +2,10 @@
 package com.gesmio.platform.common.security;
 
 import com.nimbusds.jose.jwk.source.ImmutableSecret;
+import com.gesmio.platform.identity.repository.SessionRepository;
+import java.security.MessageDigest;
+import java.util.HexFormat;
+import java.time.Instant;
 
 import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
@@ -25,6 +29,7 @@ import org.springframework.security.oauth2.jwt.JwtDecoder;
 import org.springframework.security.oauth2.jwt.JwtEncoder;
 import org.springframework.security.oauth2.jwt.NimbusJwtDecoder;
 import org.springframework.security.oauth2.jwt.NimbusJwtEncoder;
+import org.springframework.security.oauth2.jwt.JwtException;
 import org.springframework.security.oauth2.server.resource.authentication.JwtAuthenticationConverter;
 import org.springframework.security.oauth2.server.resource.authentication.JwtGrantedAuthoritiesConverter;
 import org.springframework.security.web.SecurityFilterChain;
@@ -207,11 +212,28 @@ public class SecurityConfig {
      * JWT decoder using HS256.
      */
     @Bean
-    JwtDecoder jwtDecoder(SecretKey jwtSecretKey) {
-        return NimbusJwtDecoder
+    JwtDecoder jwtDecoder(SecretKey jwtSecretKey, SessionRepository sessions) {
+        JwtDecoder signatureDecoder = NimbusJwtDecoder
                 .withSecretKey(jwtSecretKey)
                 .macAlgorithm(MacAlgorithm.HS256)
                 .build();
+
+        return token -> {
+            var jwt = signatureDecoder.decode(token); // validates signature and expiry
+            try {
+                String tokenHash = HexFormat.of().formatHex(
+                        MessageDigest.getInstance("SHA-256")
+                                .digest(token.getBytes(StandardCharsets.UTF_8)));
+                if (!sessions.existsByTokenHashAndExpiresAtAfter(tokenHash, Instant.now())) {
+                    throw new JwtException("Session is no longer active");
+                }
+                return jwt;
+            } catch (JwtException ex) {
+                throw ex;
+            } catch (Exception ex) {
+                throw new JwtException("Unable to validate session", ex);
+            }
+        };
     }
 
     /**
