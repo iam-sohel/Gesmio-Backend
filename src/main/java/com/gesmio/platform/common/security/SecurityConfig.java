@@ -30,8 +30,16 @@ import org.springframework.security.oauth2.jwt.JwtEncoder;
 import org.springframework.security.oauth2.jwt.NimbusJwtDecoder;
 import org.springframework.security.oauth2.jwt.NimbusJwtEncoder;
 import org.springframework.security.oauth2.jwt.JwtException;
+import org.springframework.security.oauth2.jwt.JwtValidators;
+import org.springframework.security.oauth2.core.OAuth2TokenValidator;
+import org.springframework.security.oauth2.core.OAuth2TokenValidatorResult;
+import org.springframework.security.oauth2.core.OAuth2Error;
 import org.springframework.security.oauth2.server.resource.authentication.JwtAuthenticationConverter;
-import org.springframework.security.oauth2.server.resource.authentication.JwtGrantedAuthoritiesConverter;
+import org.springframework.security.core.GrantedAuthority;
+import org.springframework.security.core.authority.SimpleGrantedAuthority;
+import org.springframework.security.oauth2.jwt.Jwt;
+import java.util.ArrayList;
+import java.util.Collection;
 import org.springframework.security.web.SecurityFilterChain;
 import org.springframework.web.cors.CorsConfiguration;
 import org.springframework.web.cors.CorsConfigurationSource;
@@ -45,6 +53,12 @@ public class SecurityConfig {
 
         http
                 .csrf(AbstractHttpConfigurer::disable)
+                .headers(headers -> headers
+                        .contentTypeOptions(Customizer.withDefaults())
+                        .frameOptions(frame -> frame.deny())
+                        .httpStrictTransportSecurity(hsts -> hsts
+                                .includeSubDomains(true).maxAgeInSeconds(31536000))
+                )
                 .cors(Customizer.withDefaults())
                 .sessionManagement(s ->
                         s.sessionCreationPolicy(SessionCreationPolicy.STATELESS)
@@ -76,73 +90,37 @@ public class SecurityConfig {
                                 "/api/v1/auth/**"
                         ).authenticated()
 
-                        // Manager endpoints
-                        .requestMatchers("/api/v1/manager/**")
-                        .hasAnyRole("ADMIN", "HR", "MANAGER")
-
-                        // Admin-only modules
+                        // Administrative control-plane APIs must never fall through to
+                        // the default authenticated-only rule.
                         .requestMatchers(
                                 "/api/v1/identity/**",
                                 "/api/v1/authorization/**",
-                                "/api/v1/administration/**",
-                                "/api/v1/audit/**"
+                                "/api/v1/audit/**",
+                                "/api/v1/administration/**"
                         ).hasRole("ADMIN")
 
-                        // Recruitment module
-                        .requestMatchers("/api/v1/recruitment/**")
-                        .hasAnyRole("ADMIN", "HR")
+                        // Dynamic permission-based API authorization (MODULE_ACTION codes).
+                        .requestMatchers(HttpMethod.GET, "/api/v1/products/**").hasAuthority("PERM_PRODUCT_READ")
+                        .requestMatchers("/api/v1/products/**").hasAuthority("PERM_PRODUCT_WRITE")
+                        // Project/task scoped roles are checked against the database in their services.
+                        .requestMatchers("/api/v1/projects/**", "/api/v1/tasks/**").authenticated()
+                        .requestMatchers(HttpMethod.GET, "/api/v1/leave/**").hasAuthority("PERM_LEAVE_READ")
+                        .requestMatchers("/api/v1/leave/**").hasAuthority("PERM_LEAVE_WRITE")
+                        .requestMatchers(HttpMethod.GET, "/api/v1/attendance/**").hasAuthority("PERM_ATTENDANCE_READ")
+                        .requestMatchers("/api/v1/attendance/**").hasAuthority("PERM_ATTENDANCE_WRITE")
+                        .requestMatchers(HttpMethod.GET, "/api/v1/documents/**").hasAuthority("PERM_DOCUMENT_READ")
+                        .requestMatchers("/api/v1/documents/**").hasAuthority("PERM_DOCUMENT_WRITE")
+                        .requestMatchers(HttpMethod.GET, "/api/v1/support/**").hasAuthority("PERM_SUPPORT_READ")
+                        .requestMatchers("/api/v1/support/**").hasAuthority("PERM_SUPPORT_WRITE")
+                        .requestMatchers(HttpMethod.GET, "/api/v1/employees/**").hasAuthority("PERM_EMPLOYEE_READ")
+                        .requestMatchers("/api/v1/employees/**").hasAuthority("PERM_EMPLOYEE_WRITE")
+                        .requestMatchers(HttpMethod.GET, "/api/v1/organization/**").hasAuthority("PERM_ORGANIZATION_READ")
+                        .requestMatchers("/api/v1/organization/**").hasAuthority("PERM_ORGANIZATION_WRITE")
+                        .requestMatchers("/api/v1/recruitment/**").hasAuthority("PERM_RECRUITMENT_ACCESS")
+                        .requestMatchers(HttpMethod.GET, "/api/v1/announcements/**").authenticated()
+                        .requestMatchers("/api/v1/announcements/**").hasAuthority("PERM_ANNOUNCEMENT_WRITE")
 
-                        // Employee and organization records contain internal company data.
-                        .requestMatchers(HttpMethod.GET, "/api/v1/employees/**")
-                        .hasAnyRole("ADMIN", "HR")
-
-                        .requestMatchers(HttpMethod.GET, "/api/v1/organization/**")
-                        .hasAnyRole("ADMIN", "HR", "MANAGER")
-
-                        // Publicly readable to authenticated employees.
-                        .requestMatchers(
-                                HttpMethod.GET,
-                                "/api/v1/announcements/**",
-                                "/api/v1/leave/leave-policies/**",
-                                "/api/v1/support/support-categories/**"
-                        ).authenticated()
-
-                        // Organization and employee write access
-                        .requestMatchers(
-                                "/api/v1/organization/**",
-                                "/api/v1/employees/**",
-                                "/api/v1/announcements/**"
-                        ).hasAnyRole("ADMIN", "HR")
-
-                        // Products, projects and tasks read access
-                        .requestMatchers(
-                                HttpMethod.GET,
-                                "/api/v1/products/**",
-                                "/api/v1/projects/**",
-                                "/api/v1/tasks/**"
-                        ).authenticated()
-
-                        // Products, projects and tasks write access
-                        .requestMatchers(
-                                "/api/v1/products/**",
-                                "/api/v1/projects/**",
-                                "/api/v1/tasks/**"
-                        ).hasAnyRole("ADMIN", "HR", "MANAGER")
-
-                        // Leave and attendance read access
-                        .requestMatchers(
-                                HttpMethod.GET,
-                                "/api/v1/leave/**",
-                                "/api/v1/attendance/**"
-                        ).hasAnyRole("ADMIN", "HR", "MANAGER")
-
-                        // Leave, attendance, support and documents write access
-                        .requestMatchers(
-                                "/api/v1/leave/**",
-                                "/api/v1/attendance/**",
-                                "/api/v1/support/**",
-                                "/api/v1/documents/**"
-                        ).hasAnyRole("ADMIN", "HR")
+                        .requestMatchers("/api/v1/manager/**").hasAuthority("PERM_MANAGER_ACCESS")
 
                         // All remaining endpoints require authentication
                         .anyRequest().authenticated()
@@ -160,19 +138,30 @@ public class SecurityConfig {
      * Converts roles from the JWT "roles" claim
      * into Spring Security ROLE_ authorities.
      */
-    private JwtAuthenticationConverter jwtAuthenticationConverter() {
-
-        JwtGrantedAuthoritiesConverter authorities =
-                new JwtGrantedAuthoritiesConverter();
-
-        authorities.setAuthoritiesClaimName("roles");
-        authorities.setAuthorityPrefix("ROLE_");
-
-        JwtAuthenticationConverter converter =
-                new JwtAuthenticationConverter();
-
-        converter.setJwtGrantedAuthoritiesConverter(authorities);
-
+    JwtAuthenticationConverter jwtAuthenticationConverter() {
+        JwtAuthenticationConverter converter = new JwtAuthenticationConverter();
+        converter.setJwtGrantedAuthoritiesConverter(jwt -> {
+            Collection<GrantedAuthority> authorities = new ArrayList<>();
+            Object rolesClaim = jwt.getClaims().get("roles");
+            if (rolesClaim instanceof Collection<?> roleValues) {
+                for (Object role : roleValues) {
+                    if (role != null && !role.toString().isBlank()) {
+                        authorities.add(new SimpleGrantedAuthority(
+                                "ROLE_" + role.toString().trim().toUpperCase(java.util.Locale.ROOT)));
+                    }
+                }
+            }
+            Object permissionsClaim = jwt.getClaims().get("permissions");
+            if (permissionsClaim instanceof Collection<?> permissionValues) {
+                for (Object permission : permissionValues) {
+                    if (permission != null && !permission.toString().isBlank()) {
+                        authorities.add(new SimpleGrantedAuthority(
+                                "PERM_" + permission.toString().trim().toUpperCase(java.util.Locale.ROOT)));
+                    }
+                }
+            }
+            return authorities;
+        });
         return converter;
     }
 
@@ -217,14 +206,30 @@ public class SecurityConfig {
      * JWT decoder using HS256.
      */
     @Bean
-    JwtDecoder jwtDecoder(SecretKey jwtSecretKey, SessionRepository sessions) {
-        JwtDecoder signatureDecoder = NimbusJwtDecoder
+    JwtDecoder jwtDecoder(SecretKey jwtSecretKey,
+                          SessionRepository sessions,
+                          @Value("${app.jwt.issuer:gesmio}") String issuer,
+                          @Value("${app.jwt.audience:gesmio-api}") String audience) {
+        NimbusJwtDecoder decoder = NimbusJwtDecoder
                 .withSecretKey(jwtSecretKey)
                 .macAlgorithm(MacAlgorithm.HS256)
                 .build();
 
+        OAuth2TokenValidator<org.springframework.security.oauth2.jwt.Jwt> issuerAndTime =
+                JwtValidators.createDefaultWithIssuer(issuer);
+        OAuth2TokenValidator<org.springframework.security.oauth2.jwt.Jwt> audienceValidator = jwt ->
+                jwt.getAudience() != null && jwt.getAudience().contains(audience)
+                        ? OAuth2TokenValidatorResult.success()
+                        : OAuth2TokenValidatorResult.failure(
+                                new OAuth2Error("invalid_token", "Required JWT audience is missing", null));
+        decoder.setJwtValidator(jwt -> {
+            OAuth2TokenValidatorResult issuerResult = issuerAndTime.validate(jwt);
+            if (issuerResult.hasErrors()) return issuerResult;
+            return audienceValidator.validate(jwt);
+        });
+
         return token -> {
-            var jwt = signatureDecoder.decode(token); // validates signature and expiry
+            var jwt = decoder.decode(token);
             try {
                 String tokenHash = HexFormat.of().formatHex(
                         MessageDigest.getInstance("SHA-256")

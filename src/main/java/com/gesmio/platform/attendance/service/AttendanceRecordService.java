@@ -8,6 +8,9 @@ import com.gesmio.platform.common.dto.PageResponse;
 import com.gesmio.platform.common.exception.BadRequestException;
 import com.gesmio.platform.common.exception.ResourceNotFoundException;
 import com.gesmio.platform.common.security.QueryRequestGuard;
+import com.gesmio.platform.common.security.SecurityUtils;
+import com.gesmio.platform.employees.entity.Employee;
+import com.gesmio.platform.employees.repository.EmployeeRepository;
 import jakarta.persistence.criteria.Path;
 import jakarta.persistence.criteria.Predicate;
 import java.math.BigDecimal;
@@ -38,12 +41,15 @@ public class AttendanceRecordService {
     );
 
     private final AttendanceRecordRepository repository;
+    private final EmployeeRepository employees;
 
     public AttendanceRecordService(
             AttendanceRecordRepository repository,
-            AuditService auditService
+            AuditService auditService,
+            EmployeeRepository employees
     ) {
         this.repository = repository;
+        this.employees = employees;
     }
 
     public PageResponse<AttendanceRecord> list(
@@ -55,7 +61,17 @@ public class AttendanceRecordService {
                 filters,
                 pageable
         );
-        Map<String, String> safeFilters = filters == null ? Map.of() : filters;
+        Map<String, String> safeFilters = filters == null
+                ? new java.util.HashMap<>() : new java.util.HashMap<>(filters);
+        if (!canReadAll()) {
+            UUID ownEmployeeId = currentEmployeeId();
+            String requestedEmployee = safeFilters.get("employeeId");
+            if (requestedEmployee != null
+                    && !ownEmployeeId.equals(convert(UUID.class, "employeeId", requestedEmployee))) {
+                throw new ResourceNotFoundException("Attendance record not found");
+            }
+            safeFilters.put("employeeId", ownEmployeeId.toString());
+        }
 
         Specification<AttendanceRecord> specification =
                 (root, query, criteriaBuilder) -> {
@@ -106,12 +122,22 @@ public class AttendanceRecordService {
             );
         }
 
-        return repository.findById(id)
-                .orElseThrow(() ->
-                        new ResourceNotFoundException(
-                                "Attendance record not found: " + id
-                        )
-                );
+        AttendanceRecord record = repository.findById(id)
+                .orElseThrow(() -> new ResourceNotFoundException("Attendance record not found"));
+        if (!canReadAll() && !record.getEmployeeId().equals(currentEmployeeId())) {
+            throw new ResourceNotFoundException("Attendance record not found");
+        }
+        return record;
+    }
+
+    private boolean canReadAll() {
+        return SecurityUtils.isPrivileged() || SecurityUtils.hasAuthority("PERM_ATTENDANCE_READ");
+    }
+
+    private UUID currentEmployeeId() {
+        Employee employee = employees.findByUserId(SecurityUtils.currentUserId())
+                .orElseThrow(() -> new ResourceNotFoundException("Employee profile not found"));
+        return employee.getId();
     }
 
     private static Object convert(

@@ -6,6 +6,7 @@ import com.gesmio.platform.common.exception.BadRequestException;
 import com.gesmio.platform.common.exception.ResourceNotFoundException;
 import com.gesmio.platform.common.security.QueryRequestGuard;
 import com.gesmio.platform.common.security.SecurityUtils;
+import com.gesmio.platform.employees.service.CurrentEmployeeService;
 import com.gesmio.platform.support.entity.SupportTicket;
 import com.gesmio.platform.support.repository.SupportCategoryRepository;
 import com.gesmio.platform.support.repository.SupportTicketRepository;
@@ -32,11 +33,13 @@ public class SupportTicketService {
     private final SupportTicketRepository repository;
     private final SupportCategoryRepository categoryRepository;
     private final AuditService auditService;
+    private final CurrentEmployeeService currentEmployeeService;
 
-    public SupportTicketService(SupportTicketRepository repository, SupportCategoryRepository categoryRepository, AuditService auditService) {
+    public SupportTicketService(SupportTicketRepository repository, SupportCategoryRepository categoryRepository, AuditService auditService, CurrentEmployeeService currentEmployeeService) {
         this.repository = repository;
         this.categoryRepository = categoryRepository;
         this.auditService = auditService;
+        this.currentEmployeeService = currentEmployeeService;
     }
 
     @Transactional(readOnly = true)
@@ -63,6 +66,13 @@ public class SupportTicketService {
             });
             return cb.and(predicates.toArray(new Predicate[0]));
         };
+        if (!SecurityUtils.isPrivileged()) {
+            UUID employeeId = currentEmployeeService.require().getId();
+            UUID userId = SecurityUtils.currentUserId();
+            spec = spec.and((root, query, cb) -> cb.or(
+                    cb.equal(root.get("requesterEmployeeId"), employeeId),
+                    cb.equal(root.get("assignedToUserId"), userId)));
+        }
         Page<SupportTicket> page = repository.findAll(spec, pageable);
         return PageResponse.of(page);
     }
@@ -70,12 +80,24 @@ public class SupportTicketService {
     @Transactional(readOnly = true)
     public SupportTicket get(UUID id) {
         if (id == null) throw new BadRequestException("Support ticket ID is required");
-        return repository.findById(id).orElseThrow(() -> new ResourceNotFoundException("Support ticket not found: " + id));
+        SupportTicket ticket = repository.findById(id).orElseThrow(() -> new ResourceNotFoundException("Support ticket not found: " + id));
+        if (!SecurityUtils.isPrivileged()
+                && !ticket.getRequesterEmployeeId().equals(currentEmployeeService.require().getId())
+                && !SecurityUtils.currentUserId().equals(ticket.getAssignedToUserId())) {
+            throw new ResourceNotFoundException("Support ticket not found: " + id);
+        }
+        return ticket;
     }
 
     public SupportTicket create(SupportTicket request) {
         if (request == null) throw new BadRequestException("Support ticket is required");
         if (request.getRequesterEmployeeId() == null) throw new BadRequestException("Requester employee ID is required");
+        if (!SecurityUtils.isPrivileged()) {
+            UUID ownEmployeeId = currentEmployeeService.require().getId();
+            if (!ownEmployeeId.equals(request.getRequesterEmployeeId()))
+                throw new BadRequestException("You can create support tickets only for your own employee profile");
+            request.setRequesterEmployeeId(ownEmployeeId);
+        }
         String subject = required(request.getSubject(), "Subject");
         String ticketNumber = required(request.getTicketNumber(), "Ticket number");
         if (subject.length() > 255 || ticketNumber.length() > 255) throw new BadRequestException("Subject and ticket number must not exceed 255 characters");
@@ -98,6 +120,7 @@ public class SupportTicketService {
     }
 
     public SupportTicket update(UUID id, SupportTicket patch) {
+        if (!SecurityUtils.isPrivileged()) throw new BadRequestException("Only support administrators can update support tickets");
         if (patch == null) throw new BadRequestException("Support ticket update is required");
         SupportTicket entity = get(id);
         // Requester, ticket number, assignee, lifecycle state and timestamps are server/workflow managed.
@@ -114,6 +137,7 @@ public class SupportTicketService {
     }
 
     public void delete(UUID id) {
+        if (!SecurityUtils.isPrivileged()) throw new BadRequestException("Only support administrators can delete support tickets");
         SupportTicket entity = get(id);
         repository.delete(entity);
         repository.flush();

@@ -17,10 +17,23 @@ public class JwtService {
 
     private final JwtEncoder encoder;
     private final long expiryMinutes;
+    private final String issuer;
+    private final String audience;
 
-    public JwtService(JwtEncoder encoder, @Value("${app.jwt.expiry-minutes}") long expiryMinutes) {
+    public JwtService(JwtEncoder encoder,
+                      @Value("${app.jwt.expiry-minutes:60}") long expiryMinutes,
+                      @Value("${app.jwt.issuer:gesmio}") String issuer,
+                      @Value("${app.jwt.audience:gesmio-api}") String audience) {
+        if (expiryMinutes < 1 || expiryMinutes > 1440) {
+            throw new IllegalStateException("JWT expiry must be between 1 and 1440 minutes");
+        }
+        if (issuer == null || issuer.isBlank() || audience == null || audience.isBlank()) {
+            throw new IllegalStateException("JWT issuer and audience must be configured");
+        }
         this.encoder = encoder;
         this.expiryMinutes = expiryMinutes;
+        this.issuer = issuer.trim();
+        this.audience = audience.trim();
     }
 
     public Instant expiryFrom(Instant issuedAt) {
@@ -30,7 +43,8 @@ public class JwtService {
     public String issue(UUID userId, String email, Collection<String> roles, Collection<String> permissions,
                         UUID employeeId, Instant issuedAt) {
         JwtClaimsSet.Builder claims = JwtClaimsSet.builder()
-                .issuer("gesmio")
+                .issuer(issuer)
+                .audience(java.util.List.of(audience))
                 .issuedAt(issuedAt)
                 .expiresAt(expiryFrom(issuedAt))
                 .subject(userId.toString())

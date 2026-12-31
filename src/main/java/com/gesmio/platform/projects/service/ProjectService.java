@@ -6,7 +6,9 @@ import com.gesmio.platform.common.exception.BadRequestException;
 import com.gesmio.platform.common.exception.ResourceNotFoundException;
 import com.gesmio.platform.common.security.QueryRequestGuard;
 import com.gesmio.platform.common.security.SecurityUtils;
+import com.gesmio.platform.common.security.ScopedAuthorizationService;
 import com.gesmio.platform.employees.repository.EmployeeRepository;
+import com.gesmio.platform.employees.entity.Employee;
 import com.gesmio.platform.projects.entity.Project;
 import com.gesmio.platform.projects.repository.MilestoneRepository;
 import com.gesmio.platform.projects.repository.ProjectMemberRepository;
@@ -35,10 +37,24 @@ public class ProjectService {
     private final MilestoneRepository milestoneRepository;
     private final EmployeeRepository employeeRepository;
     private final AuditService auditService;
+    private final ScopedAuthorizationService scopedAuthorization;
 
-    public ProjectService(ProjectRepository repository, ProjectMemberRepository memberRepository, MilestoneRepository milestoneRepository, EmployeeRepository employeeRepository, AuditService auditService) {
+    public ProjectService(ProjectRepository repository, ProjectMemberRepository memberRepository, MilestoneRepository milestoneRepository, EmployeeRepository employeeRepository, AuditService auditService, ScopedAuthorizationService scopedAuthorization) {
         this.repository = repository; this.memberRepository = memberRepository; this.milestoneRepository = milestoneRepository;
-        this.employeeRepository = employeeRepository; this.auditService = auditService;
+        this.employeeRepository = employeeRepository; this.auditService = auditService; this.scopedAuthorization = scopedAuthorization;
+    }
+
+    private UUID currentEmployeeId() {
+        return employeeRepository.findByUserId(SecurityUtils.currentUserId()).map(Employee::getId).orElse(null);
+    }
+
+    public void assertReadAccess(UUID projectId) { get(projectId); }
+
+    public void assertWriteAccess(UUID projectId) {
+        Project project = repository.findById(projectId).orElseThrow(() -> new ResourceNotFoundException("Project not found: " + projectId));
+        UUID employeeId = currentEmployeeId();
+        if (!SecurityUtils.isPrivileged() && !SecurityUtils.hasAuthority("PERM_PROJECT_WRITE") && (employeeId == null || (!employeeId.equals(project.getOwnerEmployeeId()) && !scopedAuthorization.hasPermission("PROJECT", projectId, "PROJECT_WRITE"))))
+            throw new org.springframework.security.access.AccessDeniedException("Only the project owner or an administrator can modify this project");
     }
 
     @Transactional(readOnly = true)
@@ -65,6 +81,23 @@ public class ProjectService {
                 } catch(java.time.format.DateTimeParseException ex) { throw new BadRequestException("Invalid date filter '"+k+"'"); }
                   catch(IllegalArgumentException ex) { throw new BadRequestException("Invalid UUID filter '"+k+"'"); }
             });
+            if (!SecurityUtils.isPrivileged() && !SecurityUtils.hasAuthority("PERM_PROJECT_READ") && !SecurityUtils.hasAuthority("PERM_PROJECT_WRITE")) {
+                UUID employeeId = currentEmployeeId();
+                if (employeeId == null) return cb.disjunction();
+                var memberSub = q.subquery(Long.class);
+                var member = memberSub.from(com.gesmio.platform.projects.entity.ProjectMember.class);
+                memberSub.select(cb.literal(1L)).where(cb.equal(member.get("projectId"), root.get("id")),
+                        cb.equal(member.get("employeeId"), employeeId), cb.isNull(member.get("leftAt")));
+                // Scoped roles are checked per project after the page query to avoid turning them into global JWT claims.
+                var visible = new ArrayList<Predicate>();
+                visible.add(cb.equal(root.get("ownerEmployeeId"), employeeId));
+                visible.add(cb.exists(memberSub));
+                var scopedIds = scopedAuthorization.allowedScopeIds("PROJECT", "PROJECT_READ");
+                scopedIds.addAll(scopedAuthorization.allowedScopeIds("PROJECT", "PROJECT_WRITE"));
+                if (!scopedIds.isEmpty()) visible.add(root.get("id").in(scopedIds));
+                ps.add(cb.or(visible.toArray(new Predicate[0])));
+
+            }
             return cb.and(ps.toArray(new Predicate[0]));
         };
         Page<Project> page=repository.findAll(spec,pageable); return PageResponse.of(page);
@@ -73,7 +106,15 @@ public class ProjectService {
     @Transactional(readOnly=true)
     public Project get(UUID id) {
         if(id==null) throw new BadRequestException("Project ID is required");
-        return repository.findById(id).orElseThrow(()->new ResourceNotFoundException("Project not found: "+id));
+        Project project = repository.findById(id).orElseThrow(()->new ResourceNotFoundException("Project not found: "+id));
+        if (!SecurityUtils.isPrivileged() && !SecurityUtils.hasAuthority("PERM_PROJECT_READ") && !SecurityUtils.hasAuthority("PERM_PROJECT_WRITE")) {
+            UUID employeeId = currentEmployeeId();
+            boolean owner = employeeId != null && employeeId.equals(project.getOwnerEmployeeId());
+            boolean member = employeeId != null && memberRepository.existsByProjectIdAndEmployeeIdAndLeftAtIsNull(id, employeeId);
+            boolean scopedRead = scopedAuthorization.hasPermission("PROJECT", id, "PROJECT_READ") || scopedAuthorization.hasPermission("PROJECT", id, "PROJECT_WRITE");
+            if (!owner && !member && !scopedRead) throw new org.springframework.security.access.AccessDeniedException("You are not a member of this project");
+        }
+        return project;
     }
 
     public Project create(Project request) {
@@ -81,7 +122,10 @@ public class ProjectService {
         Project entity=new Project();
         entity.setProductId(request.getProductId()); entity.setCode(request.getCode()); entity.setName(request.getName());
         entity.setDescription(request.getDescription()); entity.setStatus(request.getStatus()==null?"PLANNED":request.getStatus());
-        entity.setOwnerEmployeeId(request.getOwnerEmployeeId()); entity.setStartDate(request.getStartDate()); entity.setEndDate(request.getEndDate());
+        UUID employeeId = currentEmployeeId();
+        entity.setOwnerEmployeeId(SecurityUtils.isPrivileged() ? request.getOwnerEmployeeId() : employeeId);
+        if (!SecurityUtils.isPrivileged() && !SecurityUtils.hasAuthority("PERM_PROJECT_WRITE") && employeeId == null) throw new org.springframework.security.access.AccessDeniedException("An employee profile is required to create a project");
+        entity.setStartDate(request.getStartDate()); entity.setEndDate(request.getEndDate());
         validate(entity);
         if(repository.existsByCode(entity.getCode())) throw new BadRequestException("Project code already exists");
         if(entity.getOwnerEmployeeId()!=null&&!employeeRepository.existsById(entity.getOwnerEmployeeId())) throw new BadRequestException("Project owner employee does not exist");
@@ -91,6 +135,7 @@ public class ProjectService {
 
     public Project update(UUID id, Project patch) {
         if(patch==null) throw new BadRequestException("Project update body is required");
+        assertWriteAccess(id);
         Project e=get(id);
         if(patch.getProductId()!=null)e.setProductId(patch.getProductId());
         if(patch.getCode()!=null)e.setCode(patch.getCode());
@@ -107,6 +152,7 @@ public class ProjectService {
     }
 
     public void delete(UUID id) {
+        assertWriteAccess(id);
         Project e=get(id);
         if(memberRepository.existsByProjectId(id)||milestoneRepository.existsByProjectId(id))
             throw new BadRequestException("Project cannot be deleted while project members or milestones exist");

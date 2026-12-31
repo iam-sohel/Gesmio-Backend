@@ -51,18 +51,21 @@ public class DocumentPermissionService {
     private final DocumentRepository documents;
     private final UserRepository users;
     private final RoleRepository roles;
+    private final DocumentService documentService;
 
     public DocumentPermissionService(DocumentPermissionRepository repository, AuditService auditService,
-                                     DocumentRepository documents, UserRepository users, RoleRepository roles) {
+                                     DocumentRepository documents, UserRepository users, RoleRepository roles, DocumentService documentService) {
         this.repository = repository;
         this.auditService = auditService;
         this.documents = documents;
         this.users = users;
         this.roles = roles;
+        this.documentService = documentService;
     }
 
     @Transactional(readOnly = true)
     public PageResponse<DocumentPermission> list(Map<String, String> filters, Pageable pageable) {
+        if (!SecurityUtils.hasRole("ADMIN")) throw new org.springframework.security.access.AccessDeniedException("Only administrators can list document permissions");
         QueryRequestGuard.validate(DocumentPermission.class, filters, pageable);
         Map<String, String> safeFilters = filters == null ? Map.of() : filters;
         Specification<DocumentPermission> spec = (root, query, cb) -> {
@@ -84,7 +87,9 @@ public class DocumentPermissionService {
 
     @Transactional(readOnly = true)
     public DocumentPermission get(UUID id) {
-        return repository.findById(id).orElseThrow(() -> new ResourceNotFoundException("document_permissions not found: " + id));
+        DocumentPermission permission = repository.findById(id).orElseThrow(() -> new ResourceNotFoundException("document_permissions not found: " + id));
+        documentService.assertManageAccess(permission.getDocumentId());
+        return permission;
     }
 
     public DocumentPermission create(DocumentPermission entity) {
@@ -93,6 +98,7 @@ public class DocumentPermissionService {
         entity.setGrantedBy(SecurityUtils.currentUserIdOrNull());
         if (entity.getDocumentId() == null) throw new BadRequestException("Document ID is required");
         if (!documents.existsById(entity.getDocumentId())) throw new ResourceNotFoundException("Document not found: " + entity.getDocumentId());
+        documentService.assertManageAccess(entity.getDocumentId());
         if ((entity.getUserId() == null) == (entity.getRoleId() == null)) throw new BadRequestException("Specify exactly one of userId or roleId");
         if (entity.getUserId() != null && !users.existsById(entity.getUserId())) throw new ResourceNotFoundException("User not found: " + entity.getUserId());
         if (entity.getRoleId() != null && !roles.existsById(entity.getRoleId())) throw new ResourceNotFoundException("Role not found: " + entity.getRoleId());
@@ -108,6 +114,7 @@ public class DocumentPermissionService {
     public DocumentPermission update(UUID id, DocumentPermission patch) {
         if (patch == null) throw new BadRequestException("Document permission update is required");
         DocumentPermission existing = get(id);
+        documentService.assertManageAccess(existing.getDocumentId());
         if (patch.getPermissionLevel() != null) { String level = patch.getPermissionLevel().trim().toUpperCase(java.util.Locale.ROOT); if (!Set.of("VIEW", "DOWNLOAD", "EDIT", "MANAGE").contains(level)) throw new BadRequestException("Unsupported permission level"); existing.setPermissionLevel(level); }
         if (patch.getRevokedAt() != null) existing.setRevokedAt(patch.getRevokedAt());
         DocumentPermission saved = repository.save(existing);
@@ -117,6 +124,7 @@ public class DocumentPermissionService {
 
     public void delete(UUID id) {
         DocumentPermission existing = get(id);
+        documentService.assertManageAccess(existing.getDocumentId());
         repository.delete(existing);
         repository.flush();
         auditService.record("DELETE", "document_permissions", id, "SUCCESS");

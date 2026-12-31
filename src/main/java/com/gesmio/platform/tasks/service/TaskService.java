@@ -7,10 +7,13 @@ import com.gesmio.platform.common.exception.ConflictException;
 import com.gesmio.platform.common.exception.ResourceNotFoundException;
 import com.gesmio.platform.common.security.QueryRequestGuard;
 import com.gesmio.platform.common.security.SecurityUtils;
+import com.gesmio.platform.common.security.ScopedAuthorizationService;
 import com.gesmio.platform.projects.entity.Milestone;
 import com.gesmio.platform.projects.repository.MilestoneRepository;
 import com.gesmio.platform.projects.repository.ProjectMemberRepository;
 import com.gesmio.platform.projects.repository.ProjectRepository;
+import com.gesmio.platform.employees.repository.EmployeeRepository;
+import com.gesmio.platform.employees.entity.Employee;
 import com.gesmio.platform.tasks.entity.Task;
 import com.gesmio.platform.tasks.repository.TaskAssignmentRepository;
 import com.gesmio.platform.tasks.repository.TaskRepository;
@@ -48,6 +51,8 @@ public class TaskService {
     private final MilestoneRepository milestones;
     private final ProjectMemberRepository projectMembers;
     private final AuditService auditService;
+    private final EmployeeRepository employees;
+    private final ScopedAuthorizationService scopedAuthorization;
 
     public TaskService(
             TaskRepository repository,
@@ -55,13 +60,42 @@ public class TaskService {
             ProjectRepository projects,
             MilestoneRepository milestones,
             ProjectMemberRepository projectMembers,
-            AuditService auditService) {
+            AuditService auditService, EmployeeRepository employees, ScopedAuthorizationService scopedAuthorization) {
         this.repository = repository;
         this.assignments = assignments;
         this.projects = projects;
         this.milestones = milestones;
         this.projectMembers = projectMembers;
         this.auditService = auditService;
+        this.employees = employees;
+        this.scopedAuthorization = scopedAuthorization;
+    }
+
+    private UUID currentEmployeeId() {
+        return employees.findByUserId(SecurityUtils.currentUserId()).map(Employee::getId).orElse(null);
+    }
+
+    private void requireProjectRead(UUID projectId) {
+        if (SecurityUtils.isPrivileged() || SecurityUtils.hasAuthority("PERM_PROJECT_READ") || SecurityUtils.hasAuthority("PERM_PROJECT_WRITE") || SecurityUtils.hasAuthority("PERM_TASK_READ") || SecurityUtils.hasAuthority("PERM_TASK_WRITE")) return;
+        UUID employeeId = currentEmployeeId();
+        boolean owner = employeeId != null && projects.findById(projectId).map(p -> employeeId.equals(p.getOwnerEmployeeId())).orElse(false);
+        boolean member = employeeId != null && projectMembers.existsByProjectIdAndEmployeeIdAndLeftAtIsNull(projectId, employeeId);
+        boolean scoped = scopedAuthorization.hasPermission("PROJECT", projectId, "PROJECT_READ")
+                || scopedAuthorization.hasPermission("PROJECT", projectId, "PROJECT_WRITE");
+        if (!owner && !member && !scoped) throw new org.springframework.security.access.AccessDeniedException("You are not a member of this project");
+    }
+
+    public void assertTaskWriteAccess(UUID taskId) {
+        Task task = repository.findById(taskId).orElseThrow(() -> new ResourceNotFoundException("Task not found: " + taskId));
+        requireProjectWrite(task.getProjectId());
+    }
+
+    private void requireProjectWrite(UUID projectId) {
+        if (SecurityUtils.isPrivileged() || SecurityUtils.hasAuthority("PERM_PROJECT_WRITE") || SecurityUtils.hasAuthority("PERM_TASK_WRITE")) return;
+        UUID employeeId = currentEmployeeId();
+        boolean owner = employeeId != null && projects.findById(projectId).map(p -> employeeId.equals(p.getOwnerEmployeeId())).orElse(false);
+        if (!owner && !scopedAuthorization.hasPermission("PROJECT", projectId, "PROJECT_WRITE"))
+            throw new org.springframework.security.access.AccessDeniedException("Project write permission is required");
     }
 
     @Transactional(readOnly = true)
@@ -91,6 +125,29 @@ public class TaskService {
             return cb.and(predicates.toArray(new Predicate[0]));
         };
 
+        if (!SecurityUtils.isPrivileged() && !SecurityUtils.hasAuthority("PERM_TASK_READ") && !SecurityUtils.hasAuthority("PERM_TASK_WRITE") && !SecurityUtils.hasAuthority("PERM_PROJECT_READ") && !SecurityUtils.hasAuthority("PERM_PROJECT_WRITE")) {
+            UUID employeeId = currentEmployeeId();
+            if (employeeId == null) spec = spec.and((root, query, cb) -> cb.disjunction());
+            else {
+                Specification<Task> scope = (root, query, cb) -> {
+                    var memberSub = query.subquery(Long.class);
+                    var member = memberSub.from(com.gesmio.platform.projects.entity.ProjectMember.class);
+                    memberSub.select(cb.literal(1L)).where(cb.equal(member.get("projectId"), root.get("projectId")),
+                            cb.equal(member.get("employeeId"), employeeId), cb.isNull(member.get("leftAt")));
+                    var ownerSub = query.subquery(Long.class);
+                    var project = ownerSub.from(com.gesmio.platform.projects.entity.Project.class);
+                    ownerSub.select(cb.literal(1L)).where(cb.equal(project.get("id"), root.get("projectId")), cb.equal(project.get("ownerEmployeeId"), employeeId));
+                    var visible = new ArrayList<Predicate>();
+                    visible.add(cb.exists(memberSub));
+                    visible.add(cb.exists(ownerSub));
+                    var scopedIds = scopedAuthorization.allowedScopeIds("PROJECT", "PROJECT_READ");
+                    scopedIds.addAll(scopedAuthorization.allowedScopeIds("PROJECT", "PROJECT_WRITE"));
+                    if (!scopedIds.isEmpty()) visible.add(root.get("projectId").in(scopedIds));
+                    return cb.or(visible.toArray(new Predicate[0]));
+                };
+                spec = spec.and(scope);
+            }
+        }
         Page<Task> page = repository.findAll(spec, pageable);
         return PageResponse.of(page);
     }
@@ -100,8 +157,9 @@ public class TaskService {
         if (id == null) {
             throw new BadRequestException("Task ID is required");
         }
-        return repository.findById(id)
-                .orElseThrow(() -> new ResourceNotFoundException("Task not found: " + id));
+        Task task = repository.findById(id).orElseThrow(() -> new ResourceNotFoundException("Task not found: " + id));
+        requireProjectRead(task.getProjectId());
+        return task;
     }
 
     public Task create(Task request) {
@@ -110,6 +168,7 @@ public class TaskService {
         }
         normalizeAndValidate(request);
         validateProjectAndMilestone(request.getProjectId(), request.getMilestoneId());
+        requireProjectWrite(request.getProjectId());
 
         Task entity = new Task();
         entity.setProjectId(request.getProjectId());
@@ -136,11 +195,13 @@ public class TaskService {
         }
 
         Task existing = get(id);
+        requireProjectWrite(existing.getProjectId());
         boolean changed = false;
 
         UUID projectId = patch.getProjectId() != null ? patch.getProjectId() : existing.getProjectId();
         UUID milestoneId = patch.getMilestoneId() != null ? patch.getMilestoneId() : existing.getMilestoneId();
         validateProjectAndMilestone(projectId, milestoneId);
+        if (!projectId.equals(existing.getProjectId())) requireProjectWrite(projectId);
 
         if (!projectId.equals(existing.getProjectId())
                 && assignments.existsByTaskIdAndRevokedAtIsNull(id)) {
@@ -196,6 +257,11 @@ public class TaskService {
             throw new BadRequestException("Task ID and employee ID are required");
         }
         String next = normalizeStatus(requestedStatus);
+        if (!SecurityUtils.isPrivileged()) {
+            UUID currentEmployee = currentEmployeeId();
+            if (currentEmployee == null || !currentEmployee.equals(employeeId))
+                throw new org.springframework.security.access.AccessDeniedException("Cannot update another employee's task status");
+        }
 
         if (!assignments.existsByTaskIdAndEmployeeIdAndRevokedAtIsNull(taskId, employeeId)) {
             throw new ResourceNotFoundException("Task not found or not assigned to you");
@@ -217,6 +283,7 @@ public class TaskService {
 
     public void delete(UUID id) {
         Task existing = get(id);
+        requireProjectWrite(existing.getProjectId());
         if (assignments.existsByTaskIdAndRevokedAtIsNull(id)) {
             throw new ConflictException(
                     "Task has active assignments. Revoke assignments before deleting the task");

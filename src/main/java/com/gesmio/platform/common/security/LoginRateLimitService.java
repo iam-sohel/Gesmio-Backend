@@ -8,6 +8,7 @@ import java.util.HexFormat;
 import java.util.Locale;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -23,26 +24,39 @@ public class LoginRateLimitService {
             VALUES (?, now(), 1, NULL)
             ON CONFLICT (bucket_key) DO UPDATE SET
                 window_started_at = CASE
-                    WHEN login_rate_limits.window_started_at <= now() - interval '15 minutes'
+                    WHEN login_rate_limits.window_started_at <= now() - (? * interval '1 minute')
                     THEN now() ELSE login_rate_limits.window_started_at END,
                 attempt_count = CASE
-                    WHEN login_rate_limits.window_started_at <= now() - interval '15 minutes'
+                    WHEN login_rate_limits.window_started_at <= now() - (? * interval '1 minute')
                     THEN 1 ELSE login_rate_limits.attempt_count + 1 END,
                 blocked_until = CASE
-                    WHEN login_rate_limits.window_started_at <= now() - interval '15 minutes'
+                    WHEN login_rate_limits.window_started_at <= now() - (? * interval '1 minute')
                     THEN NULL
                     WHEN login_rate_limits.blocked_until > now()
                     THEN login_rate_limits.blocked_until
-                    WHEN login_rate_limits.attempt_count + 1 >= 10
-                    THEN now() + interval '15 minutes'
+                    WHEN login_rate_limits.attempt_count + 1 >= ?
+                    THEN now() + (? * interval '1 minute')
                     ELSE NULL END
             RETURNING COALESCE(blocked_until > now(), FALSE)
             """;
 
     private final JdbcTemplate jdbc;
+    private final int windowMinutes;
+    private final int maxAttempts;
+    private final int blockMinutes;
 
-    public LoginRateLimitService(JdbcTemplate jdbc) {
+    public LoginRateLimitService(
+            JdbcTemplate jdbc,
+            @Value("${app.security.login-rate-limit.window-minutes:15}") int windowMinutes,
+            @Value("${app.security.login-rate-limit.max-attempts:10}") int maxAttempts,
+            @Value("${app.security.login-rate-limit.block-minutes:15}") int blockMinutes) {
+        if (windowMinutes < 1 || maxAttempts < 1 || blockMinutes < 1) {
+            throw new IllegalArgumentException("Login rate-limit settings must be positive");
+        }
         this.jdbc = jdbc;
+        this.windowMinutes = windowMinutes;
+        this.maxAttempts = maxAttempts;
+        this.blockMinutes = blockMinutes;
     }
 
     public void assertAllowed(String email, String remoteAddress) {
@@ -56,7 +70,7 @@ public class LoginRateLimitService {
         boolean ipBlocked = recordAttempt("ip:" + normalizedIp);
         if (emailBlocked || ipBlocked) {
             throw new RateLimitExceededException(
-                    "Too many login attempts. Try again after 15 minutes.");
+                    "Too many login attempts. Try again later.");
         }
     }
 
@@ -75,7 +89,9 @@ public class LoginRateLimitService {
     }
 
     private boolean recordAttempt(String rawKey) {
-        Boolean blocked = jdbc.queryForObject(UPSERT_SQL, Boolean.class, hash(rawKey));
+        Boolean blocked = jdbc.queryForObject(UPSERT_SQL, Boolean.class,
+                hash(rawKey), windowMinutes, windowMinutes, windowMinutes,
+                maxAttempts, blockMinutes);
         return Boolean.TRUE.equals(blocked);
     }
 

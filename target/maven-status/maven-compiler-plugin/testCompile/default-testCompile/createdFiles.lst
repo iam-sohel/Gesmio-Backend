@@ -1,0 +1,4 @@
+com\gesmio\platform\common\security\QueryRequestGuardTest.class
+com\gesmio\platform\notifications\email\EmailTemplateServiceTest.class
+com\gesmio\platform\GesmioBackendApplicationTests.class
+com\gesmio\platform\common\security\EntityMutationGuardTest.class

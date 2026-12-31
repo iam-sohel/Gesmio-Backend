@@ -1,6 +1,7 @@
 package com.gesmio.platform.recruitment.entity;
 
 import jakarta.persistence.*;
+import com.fasterxml.jackson.annotation.JsonProperty;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotNull;
 import java.time.Instant;
@@ -35,6 +36,7 @@ public class CandidateDocument {
     private String fileName;
 
     @NotBlank
+    @JsonProperty(access = JsonProperty.Access.WRITE_ONLY)
     @Column(name = "storage_key", length = 255)
     private String storageKey;
 

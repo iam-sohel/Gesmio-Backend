@@ -13,5 +13,7 @@ public interface SessionRepository extends JpaRepository<Session, UUID>, JpaSpec
 
     long deleteByUserId(UUID userId);
 
+    long deleteByTokenHash(String tokenHash);
+
     long deleteByUserIdIn(Collection<UUID> userIds);
 }
