@@ -12,6 +12,8 @@ import com.gesmio.platform.authorization.repository.UserRoleRepository;
 import com.gesmio.platform.authorization.repository.RoleRepository;
 import com.gesmio.platform.identity.repository.UserRepository;
 import com.gesmio.platform.identity.repository.SessionRepository;
+import com.gesmio.platform.organization.repository.DepartmentRepository;
+import com.gesmio.platform.projects.repository.ProjectRepository;
 import jakarta.persistence.criteria.Path;
 import jakarta.persistence.criteria.Predicate;
 import java.math.BigDecimal;
@@ -35,30 +37,24 @@ public class UserRoleService {
 
     private static final Set<String> RESERVED_PARAMS = Set.of("page", "size", "sort");
     private static final Set<String> ALLOWED_FILTERS = Set.of("userId", "roleId", "scopeType", "departmentId", "projectId", "revokedAt");
-    // Server-managed and credential/security fields are never client-updateable through generic entity binding.
-    private static final Set<String> NEVER_COPIED = Set.of(
-            "class", "id", "createdAt", "createdBy", "updatedAt", "updatedBy",
-            "passwordHash", "tokenHash", "secret", "secretKey", "recoveryCodes",
-            "mfaSecret", "resetToken", "verifiedAt", "approvedBy", "approvedAt",
-            "uploadedBy", "grantedBy", "revokedAt"
-    );
-    private static final List<String> AUTO_USER_PROPS = List.of(
-            "createdBy", "uploadedBy", "assignedBy", "grantedBy", "requestedBy", "authorUserId", "updatedBy"
-    );
-
     private final UserRoleRepository repository;
     private final AuditService auditService;
     private final SessionRepository sessions;
     private final UserRepository users;
     private final RoleRepository roles;
+    private final DepartmentRepository departments;
+    private final ProjectRepository projects;
 
     public UserRoleService(UserRoleRepository repository, AuditService auditService,
-                           SessionRepository sessions, UserRepository users, RoleRepository roles) {
+                           SessionRepository sessions, UserRepository users, RoleRepository roles,
+                           DepartmentRepository departments, ProjectRepository projects) {
         this.repository = repository;
         this.auditService = auditService;
         this.sessions = sessions;
         this.users = users;
         this.roles = roles;
+        this.departments = departments;
+        this.projects = projects;
     }
 
     @Transactional(readOnly = true)
@@ -95,10 +91,10 @@ public class UserRoleService {
         if (!roles.existsById(entity.getRoleId())) throw new ResourceNotFoundException("Role not found: " + entity.getRoleId());
         if (repository.existsByUserIdAndRoleIdAndRevokedAtIsNull(entity.getUserId(), entity.getRoleId())) throw new BadRequestException("User already has this active role");
         entity.setScopeType(entity.getScopeType() == null ? "GLOBAL" : entity.getScopeType().trim().toUpperCase(java.util.Locale.ROOT));
-        if (!Set.of("GLOBAL", "DEPARTMENT", "PROJECT").contains(entity.getScopeType())) throw new BadRequestException("Unsupported role scope");
-        if ("DEPARTMENT".equals(entity.getScopeType()) && entity.getDepartmentId() == null) throw new BadRequestException("Department ID is required for department scope");
-        if ("PROJECT".equals(entity.getScopeType()) && entity.getProjectId() == null) throw new BadRequestException("Project ID is required for project scope");
+        validateScope(entity);
+        // These fields are controlled by the server, never by the request payload.
         entity.setAssignedBy(SecurityUtils.currentUserIdOrNull());
+        entity.setRevokedAt(null);
         UserRole saved = repository.save(entity);
         sessions.deleteByUserId(saved.getUserId());
         auditService.record("CREATE", "user_roles", saved.getId(), "SUCCESS");
@@ -112,9 +108,14 @@ public class UserRoleService {
         if (patch.getScopeType() != null) { String scope = patch.getScopeType().trim().toUpperCase(java.util.Locale.ROOT); if (!Set.of("GLOBAL", "DEPARTMENT", "PROJECT").contains(scope)) throw new BadRequestException("Unsupported role scope"); existing.setScopeType(scope); if (!"DEPARTMENT".equals(scope)) existing.setDepartmentId(null); if (!"PROJECT".equals(scope)) existing.setProjectId(null); }
         if (patch.getDepartmentId() != null) existing.setDepartmentId(patch.getDepartmentId());
         if (patch.getProjectId() != null) existing.setProjectId(patch.getProjectId());
-        if (patch.getRevokedAt() != null) existing.setRevokedAt(patch.getRevokedAt());
-        if ("DEPARTMENT".equals(existing.getScopeType()) && existing.getDepartmentId() == null) throw new BadRequestException("Department ID is required for department scope");
-        if ("PROJECT".equals(existing.getScopeType()) && existing.getProjectId() == null) throw new BadRequestException("Project ID is required for project scope");
+        if (patch.getRevokedAt() != null) {
+            if (existing.getRevokedAt() != null) {
+                throw new BadRequestException("User role is already revoked");
+            }
+            // Never trust a client-supplied revocation timestamp.
+            existing.setRevokedAt(Instant.now());
+        }
+        validateScope(existing);
         UserRole saved = repository.save(existing);
         sessions.deleteByUserId(previousUserId);
         auditService.record("UPDATE", "user_roles", id, "SUCCESS");
@@ -130,6 +131,41 @@ public class UserRoleService {
         auditService.record("DELETE", "user_roles", id, "SUCCESS");
     }
 
+
+
+    private void validateScope(UserRole userRole) {
+        String scope = userRole.getScopeType();
+        if (scope == null || !Set.of("GLOBAL", "DEPARTMENT", "PROJECT").contains(scope)) {
+            throw new BadRequestException("Unsupported role scope");
+        }
+        if ("GLOBAL".equals(scope)) {
+            if (userRole.getDepartmentId() != null || userRole.getProjectId() != null) {
+                throw new BadRequestException("Global scope cannot contain department or project IDs");
+            }
+            return;
+        }
+        if ("DEPARTMENT".equals(scope)) {
+            if (userRole.getDepartmentId() == null) {
+                throw new BadRequestException("Department ID is required for department scope");
+            }
+            if (userRole.getProjectId() != null) {
+                throw new BadRequestException("Department scope cannot contain a project ID");
+            }
+            if (!departments.existsById(userRole.getDepartmentId())) {
+                throw new ResourceNotFoundException("Department not found: " + userRole.getDepartmentId());
+            }
+            return;
+        }
+        if (userRole.getProjectId() == null) {
+            throw new BadRequestException("Project ID is required for project scope");
+        }
+        if (userRole.getDepartmentId() != null) {
+            throw new BadRequestException("Project scope cannot contain a department ID");
+        }
+        if (!projects.existsById(userRole.getProjectId())) {
+            throw new ResourceNotFoundException("Project not found: " + userRole.getProjectId());
+        }
+    }
 
     private static String requiredText(String value, String message) { if (value == null || value.isBlank()) throw new BadRequestException(message); return value.trim(); }
     private static String requiredUpper(String value, String message) { return requiredText(value, message).toUpperCase(java.util.Locale.ROOT); }
