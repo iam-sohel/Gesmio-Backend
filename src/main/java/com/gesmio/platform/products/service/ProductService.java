@@ -1,70 +1,64 @@
 package com.gesmio.platform.products.service;
 
-
-import com.gesmio.platform.common.security.QueryRequestGuard;
 import com.gesmio.platform.audit.service.AuditService;
-import com.gesmio.platform.common.crud.PageResponse;
+import com.gesmio.platform.common.dto.PageResponse;
 import com.gesmio.platform.common.exception.BadRequestException;
+import com.gesmio.platform.common.exception.ConflictException;
 import com.gesmio.platform.common.exception.ResourceNotFoundException;
+import com.gesmio.platform.common.security.QueryRequestGuard;
 import com.gesmio.platform.common.security.SecurityUtils;
-import com.gesmio.platform.common.security.EntityMutationGuard;
+import com.gesmio.platform.employees.repository.EmployeeRepository;
 import com.gesmio.platform.products.entity.Product;
 import com.gesmio.platform.products.repository.ProductRepository;
-import jakarta.persistence.criteria.Path;
+import com.gesmio.platform.products.repository.ProductTeamRepository;
 import jakarta.persistence.criteria.Predicate;
-import java.beans.PropertyDescriptor;
-import java.math.BigDecimal;
-import java.time.Instant;
-import java.time.LocalDate;
 import java.util.ArrayList;
-import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
-import org.springframework.beans.BeanWrapper;
-import org.springframework.beans.BeanWrapperImpl;
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.domain.Specification;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
-/** Entity-specific CRUD implementation for Product. */
 @Service
 @Transactional
 public class ProductService {
 
-    private static final Set<String> RESERVED_PARAMS = Set.of("page", "size", "sort");
-    // Server-managed and credential/security fields are never client-updateable through generic entity binding.
-    private static final Set<String> NEVER_COPIED = Set.of(
-            "class", "id", "createdAt", "createdBy", "updatedAt", "updatedBy",
-            "passwordHash", "tokenHash", "secret", "secretKey", "recoveryCodes",
-            "mfaSecret", "resetToken", "verifiedAt", "approvedBy", "approvedAt",
-            "uploadedBy", "grantedBy", "revokedAt"
-    );
-    private static final List<String> AUTO_USER_PROPS = List.of(
-            "createdBy", "uploadedBy", "assignedBy", "grantedBy", "requestedBy", "authorUserId", "updatedBy"
-    );
+    private static final Set<String> RESERVED = Set.of("page", "size", "sort");
+    private static final Set<String> FILTERS = Set.of("id", "code", "name", "status", "ownerEmployeeId", "createdBy");
 
     private final ProductRepository repository;
+    private final EmployeeRepository employees;
+    private final ProductTeamRepository productTeams;
     private final AuditService auditService;
 
-    public ProductService(ProductRepository repository, AuditService auditService) {
+    public ProductService(ProductRepository repository, EmployeeRepository employees,
+            ProductTeamRepository productTeams, AuditService auditService) {
         this.repository = repository;
+        this.employees = employees;
+        this.productTeams = productTeams;
         this.auditService = auditService;
     }
 
     @Transactional(readOnly = true)
     public PageResponse<Product> list(Map<String, String> filters, Pageable pageable) {
+        if (filters == null || pageable == null) throw new BadRequestException("Filters and pagination are required");
         QueryRequestGuard.validate(Product.class, filters, pageable);
         Specification<Product> spec = (root, query, cb) -> {
-            List<Predicate> predicates = new ArrayList<>();
-            for (Map.Entry<String, String> entry : filters.entrySet()) {
-                if (RESERVED_PARAMS.contains(entry.getKey())) continue;
-                Path<Object> path;
-                try { path = root.get(entry.getKey()); }
-                catch (IllegalArgumentException ex) { throw new BadRequestException("Unknown filter field: " + entry.getKey()); }
-                predicates.add(cb.equal(path, convert(path.getJavaType(), entry.getKey(), entry.getValue())));
+            var predicates = new ArrayList<Predicate>();
+            for (var entry : filters.entrySet()) {
+                String field = entry.getKey();
+                if (RESERVED.contains(field)) continue;
+                if (!FILTERS.contains(field)) throw new BadRequestException("Filtering by '" + field + "' is not allowed");
+                String raw = entry.getValue();
+                if (raw == null || raw.isBlank()) throw new BadRequestException("Filter value cannot be empty: " + field);
+                Object value = ("id".equals(field) || "ownerEmployeeId".equals(field) || "createdBy".equals(field))
+                        ? parseUuid(field, raw) : raw.trim();
+                predicates.add(cb.equal(root.get(field), value));
             }
             return cb.and(predicates.toArray(new Predicate[0]));
         };
@@ -74,55 +68,110 @@ public class ProductService {
 
     @Transactional(readOnly = true)
     public Product get(UUID id) {
-        return repository.findById(id).orElseThrow(() -> new ResourceNotFoundException("products not found: " + id));
+        if (id == null) throw new BadRequestException("Product ID is required");
+        return repository.findById(id).orElseThrow(() -> new ResourceNotFoundException("Product not found: " + id));
     }
 
-    public Product create(Product entity) {
-        UUID actor = SecurityUtils.currentUserIdOrNull();
-        EntityMutationGuard.prepareForCreate(entity, actor);
-        Product saved = repository.save(entity);
-        auditService.record("CREATE", "products", entityId(saved), "SUCCESS");
-        return saved;
+    public Product create(Product request) {
+        if (request == null) throw new BadRequestException("Product body is required");
+        String code = normalize(request.getCode(), "Product code");
+        String name = normalize(request.getName(), "Product name");
+        String status = normalize(request.getStatus() == null ? "ACTIVE" : request.getStatus(), "Product status");
+        validateLength(code, "Product code");
+        validateLength(name, "Product name");
+        validateLength(status, "Product status");
+        if (repository.existsByCodeIgnoreCase(code)) throw new ConflictException("Product code already exists: " + code);
+        validateOwner(request.getOwnerEmployeeId());
+
+        Product entity = new Product();
+        entity.setCode(code);
+        entity.setName(name);
+        entity.setDescription(request.getDescription());
+        entity.setStatus(status.toUpperCase(Locale.ROOT));
+        entity.setOwnerEmployeeId(request.getOwnerEmployeeId());
+        entity.setCreatedBy(SecurityUtils.currentUserIdOrNull());
+        try {
+            Product saved = repository.saveAndFlush(entity);
+            auditService.record("CREATE", "products", saved.getId(), "SUCCESS");
+            return saved;
+        } catch (DataIntegrityViolationException ex) {
+            throw new ConflictException("Product code or owner reference conflicts with existing data");
+        }
     }
 
     public Product update(UUID id, Product patch) {
+        if (patch == null) throw new BadRequestException("Product body is required");
         Product existing = get(id);
-        UUID actor = SecurityUtils.currentUserIdOrNull();
-        EntityMutationGuard.copyMutableNonNullProperties(patch, existing, actor);
-        Product saved = repository.save(existing);
-        auditService.record("UPDATE", "products", id, "SUCCESS");
-        return saved;
+        boolean changed = false;
+        if (patch.getCode() != null) {
+            String code = normalize(patch.getCode(), "Product code");
+            validateLength(code, "Product code");
+            if (!code.equalsIgnoreCase(existing.getCode()) && repository.existsByCodeIgnoreCaseAndIdNot(code, id))
+                throw new ConflictException("Product code already exists: " + code);
+            existing.setCode(code);
+            changed = true;
+        }
+        if (patch.getName() != null) {
+            String name = normalize(patch.getName(), "Product name");
+            validateLength(name, "Product name");
+            existing.setName(name);
+            changed = true;
+        }
+        if (patch.getDescription() != null) {
+            existing.setDescription(patch.getDescription());
+            changed = true;
+        }
+        if (patch.getStatus() != null) {
+            String status = normalize(patch.getStatus(), "Product status");
+            validateLength(status, "Product status");
+            existing.setStatus(status.toUpperCase(Locale.ROOT));
+            changed = true;
+        }
+        if (patch.getOwnerEmployeeId() != null) {
+            validateOwner(patch.getOwnerEmployeeId());
+            existing.setOwnerEmployeeId(patch.getOwnerEmployeeId());
+            changed = true;
+        }
+        if (!changed) throw new BadRequestException("At least one product field must be provided");
+        try {
+            Product saved = repository.saveAndFlush(existing);
+            auditService.record("UPDATE", "products", id, "SUCCESS");
+            return saved;
+        } catch (DataIntegrityViolationException ex) {
+            throw new ConflictException("Product update conflicts with existing data");
+        }
     }
 
     public void delete(UUID id) {
         Product existing = get(id);
-        repository.delete(existing);
-        repository.flush();
-        auditService.record("DELETE", "products", id, "SUCCESS");
-    }
-
-    private UUID entityId(Product entity) {
-        Object id = new BeanWrapperImpl(entity).getPropertyValue("id");
-        return (UUID) id;
-    }
-
-    private static Object convert(Class<?> target, String field, String raw) {
-        try {
-            if (target == String.class) return raw;
-            if (target == UUID.class) return UUID.fromString(raw);
-            if (target == Boolean.class || target == boolean.class) {
-                if (!"true".equalsIgnoreCase(raw) && !"false".equalsIgnoreCase(raw))
-                    throw new IllegalArgumentException("Expected true or false");
-                return Boolean.valueOf(raw);
-            }
-            if (target == Integer.class || target == int.class) return Integer.valueOf(raw);
-            if (target == Long.class || target == long.class) return Long.valueOf(raw);
-            if (target == BigDecimal.class) return new BigDecimal(raw);
-            if (target == LocalDate.class) return LocalDate.parse(raw);
-            if (target == Instant.class) return Instant.parse(raw);
-        } catch (RuntimeException ex) {
-            throw new BadRequestException("Invalid value for filter '" + field + "': " + raw);
+        if (productTeams.existsByProductId(id)) {
+            throw new ConflictException("Product has team assignment history and cannot be deleted");
         }
-        throw new BadRequestException("Filtering by '" + field + "' is not supported");
+        try {
+            repository.delete(existing);
+            repository.flush();
+            auditService.record("DELETE", "products", id, "SUCCESS");
+        } catch (DataIntegrityViolationException ex) {
+            throw new ConflictException("Product is referenced by product team records and cannot be deleted");
+        }
+    }
+
+    private void validateOwner(UUID employeeId) {
+        if (employeeId != null && !employees.existsById(employeeId))
+            throw new ResourceNotFoundException("Owner employee not found: " + employeeId);
+    }
+
+    private static String normalize(String value, String field) {
+        if (value == null || value.isBlank()) throw new BadRequestException(field + " is required");
+        return value.trim();
+    }
+
+    private static void validateLength(String value, String field) {
+        if (value.length() > 255) throw new BadRequestException(field + " must not exceed 255 characters");
+    }
+
+    private static UUID parseUuid(String field, String raw) {
+        try { return UUID.fromString(raw.trim()); }
+        catch (IllegalArgumentException ex) { throw new BadRequestException("Invalid UUID for filter '" + field + "'"); }
     }
 }

@@ -8,6 +8,7 @@ import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.JpaSpecificationExecutor;
 
 public interface SupportTicketRepository extends JpaRepository<SupportTicket, UUID>, JpaSpecificationExecutor<SupportTicket> {
-
     Page<SupportTicket> findByRequesterEmployeeId(UUID employeeId, Pageable pageable);
+    boolean existsByCategoryId(UUID categoryId);
+    boolean existsByTicketNumberIgnoreCase(String ticketNumber);
 }

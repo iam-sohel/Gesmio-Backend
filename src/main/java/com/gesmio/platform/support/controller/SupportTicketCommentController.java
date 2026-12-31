@@ -1,6 +1,6 @@
 package com.gesmio.platform.support.controller;
 
-import com.gesmio.platform.common.crud.PageResponse;
+import com.gesmio.platform.common.dto.PageResponse;
 import com.gesmio.platform.support.service.SupportTicketCommentService;
 import com.gesmio.platform.support.entity.SupportTicketComment;
 import jakarta.validation.Valid;

@@ -1,18 +1,17 @@
 package com.gesmio.platform.identity.service;
 
 
+import com.gesmio.platform.common.dto.PageResponse;
 import com.gesmio.platform.common.security.QueryRequestGuard;
 import com.gesmio.platform.audit.service.AuditService;
-import com.gesmio.platform.common.crud.PageResponse;
 import com.gesmio.platform.common.exception.BadRequestException;
 import com.gesmio.platform.common.exception.ResourceNotFoundException;
 import com.gesmio.platform.common.security.SecurityUtils;
-import com.gesmio.platform.common.security.EntityMutationGuard;
 import com.gesmio.platform.identity.entity.MfaCredential;
 import com.gesmio.platform.identity.repository.MfaCredentialRepository;
+import com.gesmio.platform.identity.repository.UserRepository;
 import jakarta.persistence.criteria.Path;
 import jakarta.persistence.criteria.Predicate;
-import java.beans.PropertyDescriptor;
 import java.math.BigDecimal;
 import java.time.Instant;
 import java.time.LocalDate;
@@ -21,8 +20,6 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
-import org.springframework.beans.BeanWrapper;
-import org.springframework.beans.BeanWrapperImpl;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.domain.Specification;
@@ -35,6 +32,7 @@ import org.springframework.transaction.annotation.Transactional;
 public class MfaCredentialService {
 
     private static final Set<String> RESERVED_PARAMS = Set.of("page", "size", "sort");
+    private static final Set<String> ALLOWED_FILTERS = Set.of("credentialType", "userId");
     // Server-managed and credential/security fields are never client-updateable through generic entity binding.
     private static final Set<String> NEVER_COPIED = Set.of(
             "class", "id", "createdAt", "createdBy", "updatedAt", "updatedBy",
@@ -48,23 +46,27 @@ public class MfaCredentialService {
 
     private final MfaCredentialRepository repository;
     private final AuditService auditService;
+    private final UserRepository users;
 
-    public MfaCredentialService(MfaCredentialRepository repository, AuditService auditService) {
+    public MfaCredentialService(MfaCredentialRepository repository, AuditService auditService, UserRepository users) {
         this.repository = repository;
         this.auditService = auditService;
+        this.users = users;
     }
 
     @Transactional(readOnly = true)
     public PageResponse<MfaCredential> list(Map<String, String> filters, Pageable pageable) {
         QueryRequestGuard.validate(MfaCredential.class, filters, pageable);
+        Map<String, String> safeFilters = filters == null ? Map.of() : filters;
         Specification<MfaCredential> spec = (root, query, cb) -> {
             List<Predicate> predicates = new ArrayList<>();
-            for (Map.Entry<String, String> entry : filters.entrySet()) {
-                if (RESERVED_PARAMS.contains(entry.getKey())) continue;
-                Path<Object> path;
-                try { path = root.get(entry.getKey()); }
-                catch (IllegalArgumentException ex) { throw new BadRequestException("Unknown filter field: " + entry.getKey()); }
-                predicates.add(cb.equal(path, convert(path.getJavaType(), entry.getKey(), entry.getValue())));
+            for (Map.Entry<String, String> entry : safeFilters.entrySet()) {
+                String field = entry.getKey();
+                if (RESERVED_PARAMS.contains(field)) continue;
+                if (!ALLOWED_FILTERS.contains(field)) throw new BadRequestException("Filtering by '" + field + "' is not supported");
+                String raw = entry.getValue();
+                if (raw == null || raw.isBlank()) throw new BadRequestException("Filter '" + field + "' cannot be empty");
+                predicates.add(cb.equal(root.get(field), convert(root.get(field).getJavaType(), field, raw.trim())));
             }
             return cb.and(predicates.toArray(new Predicate[0]));
         };
@@ -78,17 +80,20 @@ public class MfaCredentialService {
     }
 
     public MfaCredential create(MfaCredential entity) {
-        UUID actor = SecurityUtils.currentUserIdOrNull();
-        EntityMutationGuard.prepareForCreate(entity, actor);
+        if (entity == null) throw new BadRequestException("MfaCredential is required");
+        entity.setId(null);
+        require(entity.getUserId(), "User ID is required");
+        if (!users.existsById(entity.getUserId())) throw new ResourceNotFoundException("User not found: " + entity.getUserId());
+        entity.setCredentialType(requireText(entity.getCredentialType(), "Credential type is required").toUpperCase(java.util.Locale.ROOT));
         MfaCredential saved = repository.save(entity);
-        auditService.record("CREATE", "mfa_credentials", entityId(saved), "SUCCESS");
+        auditService.record("CREATE", "mfa_credentials", saved.getId(), "SUCCESS");
         return saved;
     }
 
     public MfaCredential update(UUID id, MfaCredential patch) {
+        if (patch == null) throw new BadRequestException("MfaCredential update is required");
         MfaCredential existing = get(id);
-        UUID actor = SecurityUtils.currentUserIdOrNull();
-        EntityMutationGuard.copyMutableNonNullProperties(patch, existing, actor);
+        if (patch.getCredentialType() != null) existing.setCredentialType(patch.getCredentialType());
         MfaCredential saved = repository.save(existing);
         auditService.record("UPDATE", "mfa_credentials", id, "SUCCESS");
         return saved;
@@ -101,10 +106,11 @@ public class MfaCredentialService {
         auditService.record("DELETE", "mfa_credentials", id, "SUCCESS");
     }
 
-    private UUID entityId(MfaCredential entity) {
-        Object id = new BeanWrapperImpl(entity).getPropertyValue("id");
-        return (UUID) id;
-    }
+
+    private static void require(Object value, String message) { if (value == null) throw new BadRequestException(message); }
+    private static String requireText(String value, String message) { if (value == null || value.isBlank()) throw new BadRequestException(message); return value.trim(); }
+
+
 
     private static Object convert(Class<?> target, String field, String raw) {
         try {

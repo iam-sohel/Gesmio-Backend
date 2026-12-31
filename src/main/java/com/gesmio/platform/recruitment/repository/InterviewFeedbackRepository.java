@@ -6,4 +6,6 @@ import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.JpaSpecificationExecutor;
 
 public interface InterviewFeedbackRepository extends JpaRepository<InterviewFeedback, UUID>, JpaSpecificationExecutor<InterviewFeedback> {
+    boolean existsByInterviewIdAndInterviewerUserId(UUID interviewId, UUID interviewerUserId);
+        boolean existsByInterviewId(UUID interviewId);
 }

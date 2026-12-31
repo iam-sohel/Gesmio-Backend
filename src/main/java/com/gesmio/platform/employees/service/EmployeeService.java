@@ -1,51 +1,31 @@
 package com.gesmio.platform.employees.service;
 
-
-import com.gesmio.platform.common.security.QueryRequestGuard;
 import com.gesmio.platform.audit.service.AuditService;
-import com.gesmio.platform.common.crud.PageResponse;
+import com.gesmio.platform.common.dto.PageResponse;
 import com.gesmio.platform.common.exception.BadRequestException;
 import com.gesmio.platform.common.exception.ResourceNotFoundException;
-import com.gesmio.platform.common.security.SecurityUtils;
-import com.gesmio.platform.common.security.EntityMutationGuard;
+import com.gesmio.platform.common.security.QueryRequestGuard;
 import com.gesmio.platform.employees.entity.Employee;
 import com.gesmio.platform.employees.repository.EmployeeRepository;
-import jakarta.persistence.criteria.Path;
 import jakarta.persistence.criteria.Predicate;
-import java.beans.PropertyDescriptor;
-import java.math.BigDecimal;
-import java.time.Instant;
 import java.time.LocalDate;
 import java.util.ArrayList;
-import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
-import org.springframework.beans.BeanWrapper;
-import org.springframework.beans.BeanWrapperImpl;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.domain.Specification;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
-/** Entity-specific CRUD implementation for Employee. */
 @Service
 @Transactional
 public class EmployeeService {
-
-    private static final Set<String> RESERVED_PARAMS = Set.of("page", "size", "sort");
-    // Server-managed and credential/security fields are never client-updateable through generic entity binding.
-    private static final Set<String> NEVER_COPIED = Set.of(
-            "class", "id", "createdAt", "createdBy", "updatedAt", "updatedBy",
-            "passwordHash", "tokenHash", "secret", "secretKey", "recoveryCodes",
-            "mfaSecret", "resetToken", "verifiedAt", "approvedBy", "approvedAt",
-            "uploadedBy", "grantedBy", "revokedAt"
-    );
-    private static final List<String> AUTO_USER_PROPS = List.of(
-            "createdBy", "uploadedBy", "assignedBy", "grantedBy", "requestedBy", "authorUserId", "updatedBy"
-    );
-
+    private static final Set<String> FILTERS = Set.of("userId", "departmentId", "designationId", "employeeCode", "joiningDate", "employmentStatus");
+    private static final Set<String> RESERVED = Set.of("page", "size", "sort");
+    private static final Set<String> STATUSES = Set.of("ACTIVE", "INACTIVE", "ON_LEAVE", "TERMINATED");
     private final EmployeeRepository repository;
     private final AuditService auditService;
 
@@ -56,16 +36,26 @@ public class EmployeeService {
 
     @Transactional(readOnly = true)
     public PageResponse<Employee> list(Map<String, String> filters, Pageable pageable) {
-        QueryRequestGuard.validate(Employee.class, filters, pageable);
+        Map<String, String> safe = filters == null ? Map.of() : filters;
+        QueryRequestGuard.validate(Employee.class, safe, pageable);
+        validateFilterKeys(safe);
         Specification<Employee> spec = (root, query, cb) -> {
-            List<Predicate> predicates = new ArrayList<>();
-            for (Map.Entry<String, String> entry : filters.entrySet()) {
-                if (RESERVED_PARAMS.contains(entry.getKey())) continue;
-                Path<Object> path;
-                try { path = root.get(entry.getKey()); }
-                catch (IllegalArgumentException ex) { throw new BadRequestException("Unknown filter field: " + entry.getKey()); }
-                predicates.add(cb.equal(path, convert(path.getJavaType(), entry.getKey(), entry.getValue())));
-            }
+            var predicates = new ArrayList<Predicate>();
+            safe.forEach((key, raw) -> {
+                if (RESERVED.contains(key)) return;
+                if (raw == null || raw.isBlank()) throw new BadRequestException("Filter '" + key + "' cannot be empty");
+                String value = raw.trim();
+                switch (key) {
+                    case "userId", "departmentId", "designationId" -> predicates.add(cb.equal(root.get(key), parseUuid(key, value)));
+                    case "employeeCode" -> predicates.add(cb.equal(cb.upper(root.get("employeeCode")), value.toUpperCase(Locale.ROOT)));
+                    case "joiningDate" -> {
+                        try { predicates.add(cb.equal(root.get("joiningDate"), LocalDate.parse(value))); }
+                        catch (RuntimeException ex) { throw new BadRequestException("joiningDate must be yyyy-MM-dd"); }
+                    }
+                    case "employmentStatus" -> predicates.add(cb.equal(root.get("employmentStatus"), status(value)));
+                    default -> throw new BadRequestException("Unsupported employee filter: " + key);
+                }
+            });
             return cb.and(predicates.toArray(new Predicate[0]));
         };
         Page<Employee> page = repository.findAll(spec, pageable);
@@ -74,55 +64,73 @@ public class EmployeeService {
 
     @Transactional(readOnly = true)
     public Employee get(UUID id) {
-        return repository.findById(id).orElseThrow(() -> new ResourceNotFoundException("employees not found: " + id));
+        if (id == null) throw new BadRequestException("Employee ID is required");
+        return repository.findById(id).orElseThrow(() -> new ResourceNotFoundException("Employee not found: " + id));
     }
 
-    public Employee create(Employee entity) {
-        UUID actor = SecurityUtils.currentUserIdOrNull();
-        EntityMutationGuard.prepareForCreate(entity, actor);
+    public Employee create(Employee request) {
+        if (request == null) throw new BadRequestException("Employee request is required");
+        String code = employeeCode(request.getEmployeeCode());
+        if (repository.existsByEmployeeCodeIgnoreCase(code)) throw new BadRequestException("Employee code already exists: " + code);
+        if (request.getJoiningDate() != null && request.getJoiningDate().isAfter(LocalDate.now()))
+            throw new BadRequestException("Joining date cannot be in the future");
+        Employee entity = new Employee();
+        entity.setEmployeeCode(code);
+        entity.setUserId(request.getUserId());
+        entity.setDepartmentId(request.getDepartmentId());
+        entity.setDesignationId(request.getDesignationId());
+        entity.setJoiningDate(request.getJoiningDate());
+        entity.setEmploymentStatus(request.getEmploymentStatus() == null ? "ACTIVE" : status(request.getEmploymentStatus()));
         Employee saved = repository.save(entity);
-        auditService.record("CREATE", "employees", entityId(saved), "SUCCESS");
+        auditService.record("CREATE", "employees", saved.getId(), "SUCCESS");
         return saved;
     }
 
     public Employee update(UUID id, Employee patch) {
-        Employee existing = get(id);
-        UUID actor = SecurityUtils.currentUserIdOrNull();
-        EntityMutationGuard.copyMutableNonNullProperties(patch, existing, actor);
-        Employee saved = repository.save(existing);
+        if (patch == null) throw new BadRequestException("Employee update request is required");
+        Employee entity = get(id);
+        if (patch.getEmployeeCode() != null) {
+            String code = employeeCode(patch.getEmployeeCode());
+            if (!code.equalsIgnoreCase(entity.getEmployeeCode()) && repository.existsByEmployeeCodeIgnoreCaseAndIdNot(code, id))
+                throw new BadRequestException("Employee code already exists: " + code);
+            entity.setEmployeeCode(code);
+        }
+        if (patch.getUserId() != null) entity.setUserId(patch.getUserId());
+        if (patch.getDepartmentId() != null) entity.setDepartmentId(patch.getDepartmentId());
+        if (patch.getDesignationId() != null) entity.setDesignationId(patch.getDesignationId());
+        if (patch.getJoiningDate() != null) {
+            if (patch.getJoiningDate().isAfter(LocalDate.now())) throw new BadRequestException("Joining date cannot be in the future");
+            entity.setJoiningDate(patch.getJoiningDate());
+        }
+        if (patch.getEmploymentStatus() != null) entity.setEmploymentStatus(status(patch.getEmploymentStatus()));
+        Employee saved = repository.save(entity);
         auditService.record("UPDATE", "employees", id, "SUCCESS");
         return saved;
     }
 
     public void delete(UUID id) {
-        Employee existing = get(id);
-        repository.delete(existing);
+        Employee entity = get(id);
+        repository.delete(entity);
         repository.flush();
         auditService.record("DELETE", "employees", id, "SUCCESS");
     }
 
-    private UUID entityId(Employee entity) {
-        Object id = new BeanWrapperImpl(entity).getPropertyValue("id");
-        return (UUID) id;
+    private void validateFilterKeys(Map<String, String> filters) {
+        for (String key : filters.keySet()) if (!RESERVED.contains(key) && !FILTERS.contains(key))
+            throw new BadRequestException("Filtering by '" + key + "' is not supported");
     }
-
-    private static Object convert(Class<?> target, String field, String raw) {
-        try {
-            if (target == String.class) return raw;
-            if (target == UUID.class) return UUID.fromString(raw);
-            if (target == Boolean.class || target == boolean.class) {
-                if (!"true".equalsIgnoreCase(raw) && !"false".equalsIgnoreCase(raw))
-                    throw new IllegalArgumentException("Expected true or false");
-                return Boolean.valueOf(raw);
-            }
-            if (target == Integer.class || target == int.class) return Integer.valueOf(raw);
-            if (target == Long.class || target == long.class) return Long.valueOf(raw);
-            if (target == BigDecimal.class) return new BigDecimal(raw);
-            if (target == LocalDate.class) return LocalDate.parse(raw);
-            if (target == Instant.class) return Instant.parse(raw);
-        } catch (RuntimeException ex) {
-            throw new BadRequestException("Invalid value for filter '" + field + "': " + raw);
-        }
-        throw new BadRequestException("Filtering by '" + field + "' is not supported");
+    private UUID parseUuid(String field, String raw) {
+        try { return UUID.fromString(raw); } catch (IllegalArgumentException ex) { throw new BadRequestException("Filter '" + field + "' must be a valid UUID"); }
+    }
+    private String employeeCode(String raw) {
+        if (raw == null || raw.isBlank()) throw new BadRequestException("Employee code is required");
+        String code = raw.trim().toUpperCase(Locale.ROOT);
+        if (code.length() > 255 || !code.matches("^[A-Z0-9_-]+$")) throw new BadRequestException("Employee code format is invalid");
+        return code;
+    }
+    private String status(String raw) {
+        String value = raw == null ? "" : raw.trim().toUpperCase(Locale.ROOT);
+        if (!STATUSES.contains(value)) throw new BadRequestException("Invalid employment status: " + raw);
+        return value;
     }
 }

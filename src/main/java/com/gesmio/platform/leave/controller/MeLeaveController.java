@@ -1,6 +1,6 @@
 package com.gesmio.platform.leave.controller;
 
-import com.gesmio.platform.common.crud.PageResponse;
+import com.gesmio.platform.common.dto.PageResponse;
 import com.gesmio.platform.employees.entity.Employee;
 import com.gesmio.platform.employees.service.CurrentEmployeeService;
 import com.gesmio.platform.leave.dto.LeaveDtos.ApplyLeaveRequest;

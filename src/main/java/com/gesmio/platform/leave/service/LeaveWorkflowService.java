@@ -67,6 +67,15 @@ public class LeaveWorkflowService {
     }
 
     public LeaveRequest apply(Employee employee, ApplyLeaveRequest dto) {
+        if (employee == null || employee.getId() == null) {
+            throw new BusinessException("A valid employee is required");
+        }
+        if (dto == null || dto.leavePolicyId() == null || dto.startDate() == null || dto.endDate() == null) {
+            throw new BusinessException("Leave policy, start date and end date are required");
+        }
+        if (dto.reason() != null && dto.reason().trim().length() > 255) {
+            throw new BusinessException("Leave reason must not exceed 255 characters");
+        }
         // Serialize leave submissions for the same employee so overlap and balance
         // checks cannot both pass concurrently.
         final Employee lockedEmployee = employees.findForUpdate(employee.getId())
@@ -79,13 +88,16 @@ public class LeaveWorkflowService {
         if (!Boolean.TRUE.equals(policy.getIsActive())) {
             throw new BusinessException("Leave policy is not active");
         }
+        if (java.time.temporal.ChronoUnit.DAYS.between(dto.startDate(), dto.endDate()) > 366) {
+            throw new BusinessException("A leave request cannot exceed 367 calendar days");
+        }
         BigDecimal workingDays = BigDecimal.valueOf(countWeekdays(dto.startDate(), dto.endDate()));
         if (workingDays.signum() == 0) {
             throw new BusinessException("Selected range contains no working days");
         }
         BigDecimal days = dto.requestedDays() != null ? dto.requestedDays() : workingDays;
         if (days.signum() <= 0 || days.compareTo(workingDays) > 0) {
-            throw new BusinessException("requestedDays must be between 0 and " + workingDays);
+            throw new BusinessException("requestedDays must be greater than zero and no more than " + workingDays);
         }
         if (dto.startDate().getYear() != dto.endDate().getYear()) {
             throw new BusinessException("A leave request cannot span two calendar years; submit two requests");
@@ -106,7 +118,7 @@ public class LeaveWorkflowService {
         request.setStartDate(dto.startDate());
         request.setEndDate(dto.endDate());
         request.setRequestedDays(days);
-        request.setReason(dto.reason());
+        request.setReason(dto.reason() == null ? null : dto.reason().trim());
         request.setStatus(PENDING);
         final LeaveRequest saved = requests.save(request);
 
@@ -118,7 +130,13 @@ public class LeaveWorkflowService {
     }
 
     public LeaveRequest decide(UUID requestId, DecisionRequest dto) {
-        String decision = dto.decision().trim().toUpperCase();
+        if (requestId == null || dto == null || dto.decision() == null || dto.decision().isBlank()) {
+            throw new BusinessException("Leave request ID and decision are required");
+        }
+        if (dto.comments() != null && dto.comments().length() > 1000) {
+            throw new BusinessException("Decision comments must not exceed 1000 characters");
+        }
+        String decision = dto.decision().trim().toUpperCase(java.util.Locale.ROOT);
         if (!decision.equals(APPROVED) && !decision.equals(REJECTED)) {
             throw new BusinessException("decision must be APPROVED or REJECTED");
         }
@@ -128,6 +146,7 @@ public class LeaveWorkflowService {
             throw new BusinessException("Only PENDING requests can be decided (current: " + request.getStatus() + ")");
         }
         UUID approverUser = SecurityUtils.currentUserId();
+        if (approverUser == null) throw new BusinessException("Authenticated approver is required");
         Employee requester = employees.findForUpdate(request.getEmployeeId())
                 .orElseThrow(() -> new ResourceNotFoundException("Employee not found"));
         if (approverUser.equals(requester.getUserId()) && !SecurityUtils.hasRole("ADMIN")) {
@@ -165,6 +184,9 @@ public class LeaveWorkflowService {
     }
 
     public LeaveRequest cancel(Employee employee, UUID requestId) {
+        if (employee == null || employee.getId() == null || requestId == null) {
+            throw new BusinessException("Employee and leave request are required");
+        }
         LeaveRequest request = requests.findForUpdate(requestId)
                 .orElseThrow(() -> new ResourceNotFoundException("Leave request not found: " + requestId));
         employee = employees.findForUpdate(employee.getId())

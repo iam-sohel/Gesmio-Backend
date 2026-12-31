@@ -1,6 +1,6 @@
 package com.gesmio.platform.documents.controller;
 
-import com.gesmio.platform.common.crud.PageResponse;
+import com.gesmio.platform.common.dto.PageResponse;
 import com.gesmio.platform.documents.service.DocumentService;
 import com.gesmio.platform.documents.entity.Document;
 import jakarta.validation.Valid;

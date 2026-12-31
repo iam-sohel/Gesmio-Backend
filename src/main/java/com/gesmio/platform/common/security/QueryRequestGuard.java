@@ -26,14 +26,20 @@ public final class QueryRequestGuard {
         Set<String> allowed = scalarProperties(entityType);
         if (filters != null) {
             for (String key : filters.keySet()) {
+                if (key == null || key.isBlank()) {
+                    throw new BadRequestException("Filter field name is required");
+                }
                 if (RESERVED.contains(key)) continue;
-                if (!allowed.contains(key))
+                if (!allowed.contains(key)) {
                     throw new BadRequestException("Filtering by '" + key + "' is not supported");
+                }
             }
         }
         pageable.getSort().forEach(order -> {
-            if (!allowed.contains(order.getProperty()))
-                throw new BadRequestException("Sorting by '" + order.getProperty() + "' is not supported");
+            String property = order.getProperty();
+            if (property == null || property.isBlank() || !allowed.contains(property)) {
+                throw new BadRequestException("Sorting by '" + property + "' is not supported");
+            }
         });
     }
 
@@ -54,7 +60,7 @@ public final class QueryRequestGuard {
         return type.isPrimitive() || type.isEnum() || type == String.class || type == UUID.class
             || Number.class.isAssignableFrom(type) || type == Boolean.class || type == Character.class
             || Date.class.isAssignableFrom(type) || Temporal.class.isAssignableFrom(type)
-            || type == BigDecimal.class || type == byte[].class;
+            || type == BigDecimal.class;
     }
 
     private static boolean isSensitive(String name) {

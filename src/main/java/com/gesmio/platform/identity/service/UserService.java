@@ -1,128 +1,241 @@
+
 package com.gesmio.platform.identity.service;
 
-
-import com.gesmio.platform.common.security.QueryRequestGuard;
 import com.gesmio.platform.audit.service.AuditService;
-import com.gesmio.platform.common.crud.PageResponse;
+import com.gesmio.platform.common.dto.PageResponse;
 import com.gesmio.platform.common.exception.BadRequestException;
 import com.gesmio.platform.common.exception.ResourceNotFoundException;
-import com.gesmio.platform.common.security.SecurityUtils;
-import com.gesmio.platform.common.security.EntityMutationGuard;
+import com.gesmio.platform.common.security.QueryRequestGuard;
 import com.gesmio.platform.identity.entity.User;
 import com.gesmio.platform.identity.repository.UserRepository;
-import jakarta.persistence.criteria.Path;
+
 import jakarta.persistence.criteria.Predicate;
-import java.beans.PropertyDescriptor;
-import java.math.BigDecimal;
-import java.time.Instant;
-import java.time.LocalDate;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
-import org.springframework.beans.BeanWrapper;
-import org.springframework.beans.BeanWrapperImpl;
+
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.domain.Specification;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
-/** Entity-specific CRUD implementation for User. */
 @Service
 @Transactional
 public class UserService {
 
-    private static final Set<String> RESERVED_PARAMS = Set.of("page", "size", "sort");
-    // Server-managed and credential/security fields are never client-updateable through generic entity binding.
-    private static final Set<String> NEVER_COPIED = Set.of(
-            "class", "id", "createdAt", "createdBy", "updatedAt", "updatedBy",
-            "passwordHash", "tokenHash", "secret", "secretKey", "recoveryCodes",
-            "mfaSecret", "resetToken", "verifiedAt", "approvedBy", "approvedAt",
-            "uploadedBy", "grantedBy", "revokedAt"
-    );
-    private static final List<String> AUTO_USER_PROPS = List.of(
-            "createdBy", "uploadedBy", "assignedBy", "grantedBy", "requestedBy", "authorUserId", "updatedBy"
-    );
+    private static final Set<String> RESERVED_PARAMS =
+            Set.of("page", "size", "sort");
+
+    private static final Set<String> ALLOWED_FILTERS =
+            Set.of("status", "email");
+
+    private static final Set<String> ALLOWED_STATUSES =
+            Set.of("ACTIVE", "INACTIVE", "SUSPENDED", "LOCKED");
 
     private final UserRepository repository;
     private final AuditService auditService;
 
-    public UserService(UserRepository repository, AuditService auditService) {
+    public UserService(
+            UserRepository repository,
+            AuditService auditService) {
         this.repository = repository;
         this.auditService = auditService;
     }
 
     @Transactional(readOnly = true)
-    public PageResponse<User> list(Map<String, String> filters, Pageable pageable) {
+    public PageResponse<User> list(
+            Map<String, String> filters,
+            Pageable pageable) {
+
         QueryRequestGuard.validate(User.class, filters, pageable);
+
+        Map<String, String> safeFilters =
+                filters == null ? Map.of() : filters;
+
         Specification<User> spec = (root, query, cb) -> {
             List<Predicate> predicates = new ArrayList<>();
-            for (Map.Entry<String, String> entry : filters.entrySet()) {
-                if (RESERVED_PARAMS.contains(entry.getKey())) continue;
-                Path<Object> path;
-                try { path = root.get(entry.getKey()); }
-                catch (IllegalArgumentException ex) { throw new BadRequestException("Unknown filter field: " + entry.getKey()); }
-                predicates.add(cb.equal(path, convert(path.getJavaType(), entry.getKey(), entry.getValue())));
+
+            for (Map.Entry<String, String> entry : safeFilters.entrySet()) {
+
+                String field = entry.getKey();
+
+                if (RESERVED_PARAMS.contains(field)) {
+                    continue;
+                }
+
+                if (!ALLOWED_FILTERS.contains(field)) {
+                    throw new BadRequestException(
+                            "Filtering by '" + field + "' is not supported");
+                }
+
+                String raw = entry.getValue();
+
+                if (raw == null || raw.isBlank()) {
+                    throw new BadRequestException(
+                            "Filter '" + field + "' cannot be empty");
+                }
+
+                String value = raw.trim();
+
+                switch (field) {
+                    case "email" ->
+                            predicates.add(cb.equal(
+                                    cb.lower(root.get("email")),
+                                    normalizeEmail(value)));
+
+                    case "status" ->
+                            predicates.add(cb.equal(
+                                    root.get("status"),
+                                    normalizeStatus(value)));
+
+                    default -> throw new BadRequestException(
+                            "Unsupported filter: " + field);
+                }
             }
+
             return cb.and(predicates.toArray(new Predicate[0]));
         };
+
         Page<User> page = repository.findAll(spec, pageable);
         return PageResponse.of(page);
     }
 
     @Transactional(readOnly = true)
     public User get(UUID id) {
-        return repository.findById(id).orElseThrow(() -> new ResourceNotFoundException("users not found: " + id));
+
+        if (id == null) {
+            throw new BadRequestException("User ID is required");
+        }
+
+        return repository.findById(id)
+                .orElseThrow(() ->
+                        new ResourceNotFoundException(
+                                "User not found: " + id));
     }
 
-    public User create(User entity) {
-        UUID actor = SecurityUtils.currentUserIdOrNull();
-        EntityMutationGuard.prepareForCreate(entity, actor);
-        User saved = repository.save(entity);
-        auditService.record("CREATE", "users", entityId(saved), "SUCCESS");
+    /*
+     * Account creation must be handled by a dedicated registration
+     * service that hashes the raw password server-side.
+     *
+     * This method intentionally does not accept passwordHash from
+     * an API-bound entity.
+     */
+    public User create(User request) {
+
+        if (request == null) {
+            throw new BadRequestException("User is required");
+        }
+
+        String email = normalizeEmail(request.getEmail());
+
+        if (repository.existsByEmailIgnoreCase(email)) {
+            throw new BadRequestException("Email already exists");
+        }
+
+        User user = new User();
+        user.setEmail(email);
+        user.setStatus(normalizeStatus(request.getStatus()));
+
+        // Password hash must be assigned by the authentication
+        // registration workflow, not copied from the request.
+
+        User saved = repository.save(user);
+
+        auditService.record(
+                "CREATE", "users", saved.getId(), "SUCCESS");
+
         return saved;
     }
 
     public User update(UUID id, User patch) {
+
+        if (id == null) {
+            throw new BadRequestException("User ID is required");
+        }
+
+        if (patch == null) {
+            throw new BadRequestException("User update is required");
+        }
+
         User existing = get(id);
-        UUID actor = SecurityUtils.currentUserIdOrNull();
-        EntityMutationGuard.copyMutableNonNullProperties(patch, existing, actor);
+
+        if (patch.getEmail() != null) {
+
+            String email = normalizeEmail(patch.getEmail());
+
+            if (!email.equalsIgnoreCase(existing.getEmail())
+                    && repository.existsByEmailIgnoreCaseAndIdNot(email, id)) {
+                throw new BadRequestException("Email already exists");
+            }
+
+            existing.setEmail(email);
+        }
+
+        if (patch.getStatus() != null) {
+            existing.setStatus(normalizeStatus(patch.getStatus()));
+        }
+
+        // Password changes must go through a dedicated authentication
+        // service that verifies the current password and hashes the new one.
+        if (patch.getPasswordHash() != null) {
+            throw new BadRequestException(
+                    "Password cannot be changed through user update");
+        }
+
         User saved = repository.save(existing);
-        auditService.record("UPDATE", "users", id, "SUCCESS");
+
+        auditService.record(
+                "UPDATE", "users", id, "SUCCESS");
+
         return saved;
     }
 
     public void delete(UUID id) {
-        User existing = get(id);
-        repository.delete(existing);
-        repository.flush();
-        auditService.record("DELETE", "users", id, "SUCCESS");
-    }
 
-    private UUID entityId(User entity) {
-        Object id = new BeanWrapperImpl(entity).getPropertyValue("id");
-        return (UUID) id;
-    }
-
-    private static Object convert(Class<?> target, String field, String raw) {
-        try {
-            if (target == String.class) return raw;
-            if (target == UUID.class) return UUID.fromString(raw);
-            if (target == Boolean.class || target == boolean.class) {
-                if (!"true".equalsIgnoreCase(raw) && !"false".equalsIgnoreCase(raw))
-                    throw new IllegalArgumentException("Expected true or false");
-                return Boolean.valueOf(raw);
-            }
-            if (target == Integer.class || target == int.class) return Integer.valueOf(raw);
-            if (target == Long.class || target == long.class) return Long.valueOf(raw);
-            if (target == BigDecimal.class) return new BigDecimal(raw);
-            if (target == LocalDate.class) return LocalDate.parse(raw);
-            if (target == Instant.class) return Instant.parse(raw);
-        } catch (RuntimeException ex) {
-            throw new BadRequestException("Invalid value for filter '" + field + "': " + raw);
+        if (id == null) {
+            throw new BadRequestException("User ID is required");
         }
-        throw new BadRequestException("Filtering by '" + field + "' is not supported");
+
+        User existing = get(id);
+
+        // Do not hard-delete identity accounts through generic CRUD.
+        // Use the account deactivation workflow instead.
+        throw new BadRequestException(
+                "User deletion is not permitted. Deactivate the account instead.");
+    }
+
+    private static String normalizeEmail(String email) {
+
+        if (email == null || email.isBlank()) {
+            throw new BadRequestException("A valid email is required");
+        }
+
+        String normalized = email.trim().toLowerCase(Locale.ROOT);
+
+        if (normalized.length() > 254
+                || !normalized.matches(
+                "^[A-Z0-9.!#$%&'*+/=?^_`{|}~-]+@[A-Z0-9](?:[A-Z0-9-]{0,61}[A-Z0-9])?(?:\\.[A-Z0-9](?:[A-Z0-9-]{0,61}[A-Z0-9])?)+$"
+                        .toLowerCase(Locale.ROOT))) {
+            throw new BadRequestException("A valid email is required");
+        }
+
+        return normalized;
+    }
+
+    private static String normalizeStatus(String status) {
+
+        String value = status == null || status.isBlank()
+                ? "ACTIVE"
+                : status.trim().toUpperCase(Locale.ROOT);
+
+        if (!ALLOWED_STATUSES.contains(value)) {
+            throw new BadRequestException("Unsupported user status");
+        }
+
+        return value;
     }
 }

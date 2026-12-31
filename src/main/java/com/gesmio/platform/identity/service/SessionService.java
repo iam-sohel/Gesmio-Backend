@@ -3,16 +3,15 @@ package com.gesmio.platform.identity.service;
 
 import com.gesmio.platform.common.security.QueryRequestGuard;
 import com.gesmio.platform.audit.service.AuditService;
-import com.gesmio.platform.common.crud.PageResponse;
+import com.gesmio.platform.common.dto.PageResponse;
 import com.gesmio.platform.common.exception.BadRequestException;
 import com.gesmio.platform.common.exception.ResourceNotFoundException;
 import com.gesmio.platform.common.security.SecurityUtils;
-import com.gesmio.platform.common.security.EntityMutationGuard;
 import com.gesmio.platform.identity.entity.Session;
 import com.gesmio.platform.identity.repository.SessionRepository;
+import com.gesmio.platform.identity.repository.UserRepository;
 import jakarta.persistence.criteria.Path;
 import jakarta.persistence.criteria.Predicate;
-import java.beans.PropertyDescriptor;
 import java.math.BigDecimal;
 import java.time.Instant;
 import java.time.LocalDate;
@@ -21,8 +20,6 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
-import org.springframework.beans.BeanWrapper;
-import org.springframework.beans.BeanWrapperImpl;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.domain.Specification;
@@ -35,6 +32,7 @@ import org.springframework.transaction.annotation.Transactional;
 public class SessionService {
 
     private static final Set<String> RESERVED_PARAMS = Set.of("page", "size", "sort");
+    private static final Set<String> ALLOWED_FILTERS = Set.of("expiresAt", "userId");
     // Server-managed and credential/security fields are never client-updateable through generic entity binding.
     private static final Set<String> NEVER_COPIED = Set.of(
             "class", "id", "createdAt", "createdBy", "updatedAt", "updatedBy",
@@ -48,23 +46,27 @@ public class SessionService {
 
     private final SessionRepository repository;
     private final AuditService auditService;
+    private final UserRepository users;
 
-    public SessionService(SessionRepository repository, AuditService auditService) {
+    public SessionService(SessionRepository repository, AuditService auditService, UserRepository users) {
         this.repository = repository;
         this.auditService = auditService;
+        this.users = users;
     }
 
     @Transactional(readOnly = true)
     public PageResponse<Session> list(Map<String, String> filters, Pageable pageable) {
         QueryRequestGuard.validate(Session.class, filters, pageable);
+        Map<String, String> safeFilters = filters == null ? Map.of() : filters;
         Specification<Session> spec = (root, query, cb) -> {
             List<Predicate> predicates = new ArrayList<>();
-            for (Map.Entry<String, String> entry : filters.entrySet()) {
-                if (RESERVED_PARAMS.contains(entry.getKey())) continue;
-                Path<Object> path;
-                try { path = root.get(entry.getKey()); }
-                catch (IllegalArgumentException ex) { throw new BadRequestException("Unknown filter field: " + entry.getKey()); }
-                predicates.add(cb.equal(path, convert(path.getJavaType(), entry.getKey(), entry.getValue())));
+            for (Map.Entry<String, String> entry : safeFilters.entrySet()) {
+                String field = entry.getKey();
+                if (RESERVED_PARAMS.contains(field)) continue;
+                if (!ALLOWED_FILTERS.contains(field)) throw new BadRequestException("Filtering by '" + field + "' is not supported");
+                String raw = entry.getValue();
+                if (raw == null || raw.isBlank()) throw new BadRequestException("Filter '" + field + "' cannot be empty");
+                predicates.add(cb.equal(root.get(field), convert(root.get(field).getJavaType(), field, raw.trim())));
             }
             return cb.and(predicates.toArray(new Predicate[0]));
         };
@@ -78,17 +80,22 @@ public class SessionService {
     }
 
     public Session create(Session entity) {
-        UUID actor = SecurityUtils.currentUserIdOrNull();
-        EntityMutationGuard.prepareForCreate(entity, actor);
+        if (entity == null) throw new BadRequestException("Session is required");
+        entity.setId(null);
+        require(entity.getUserId(), "User ID is required");
+        if (!users.existsById(entity.getUserId())) throw new ResourceNotFoundException("User not found: " + entity.getUserId());
+        requireText(entity.getTokenHash(), "Token hash is required");
+        require(entity.getExpiresAt(), "Expiry is required");
+        if (!entity.getExpiresAt().isAfter(Instant.now())) throw new BadRequestException("Session expiry must be in the future");
         Session saved = repository.save(entity);
-        auditService.record("CREATE", "sessions", entityId(saved), "SUCCESS");
+        auditService.record("CREATE", "sessions", saved.getId(), "SUCCESS");
         return saved;
     }
 
     public Session update(UUID id, Session patch) {
+        if (patch == null) throw new BadRequestException("Session update is required");
         Session existing = get(id);
-        UUID actor = SecurityUtils.currentUserIdOrNull();
-        EntityMutationGuard.copyMutableNonNullProperties(patch, existing, actor);
+        if (patch.getExpiresAt() != null) { if (!patch.getExpiresAt().isAfter(Instant.now())) throw new BadRequestException("Expiry must be in the future"); existing.setExpiresAt(patch.getExpiresAt()); }
         Session saved = repository.save(existing);
         auditService.record("UPDATE", "sessions", id, "SUCCESS");
         return saved;
@@ -101,10 +108,11 @@ public class SessionService {
         auditService.record("DELETE", "sessions", id, "SUCCESS");
     }
 
-    private UUID entityId(Session entity) {
-        Object id = new BeanWrapperImpl(entity).getPropertyValue("id");
-        return (UUID) id;
-    }
+
+    private static void require(Object value, String message) { if (value == null) throw new BadRequestException(message); }
+    private static String requireText(String value, String message) { if (value == null || value.isBlank()) throw new BadRequestException(message); return value.trim(); }
+
+
 
     private static Object convert(Class<?> target, String field, String raw) {
         try {

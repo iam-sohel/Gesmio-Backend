@@ -1,128 +1,71 @@
 package com.gesmio.platform.recruitment.service;
 
-
-import com.gesmio.platform.common.security.QueryRequestGuard;
 import com.gesmio.platform.audit.service.AuditService;
-import com.gesmio.platform.common.crud.PageResponse;
+import com.gesmio.platform.common.dto.PageResponse;
 import com.gesmio.platform.common.exception.BadRequestException;
 import com.gesmio.platform.common.exception.ResourceNotFoundException;
+import com.gesmio.platform.common.security.QueryRequestGuard;
 import com.gesmio.platform.common.security.SecurityUtils;
-import com.gesmio.platform.common.security.EntityMutationGuard;
 import com.gesmio.platform.recruitment.entity.Interview;
+import com.gesmio.platform.recruitment.repository.InterviewFeedbackRepository;
 import com.gesmio.platform.recruitment.repository.InterviewRepository;
-import jakarta.persistence.criteria.Path;
-import jakarta.persistence.criteria.Predicate;
-import java.beans.PropertyDescriptor;
-import java.math.BigDecimal;
-import java.time.Instant;
 import java.time.LocalDate;
-import java.util.ArrayList;
-import java.util.List;
-import java.util.Map;
-import java.util.Set;
-import java.util.UUID;
-import org.springframework.beans.BeanWrapper;
-import org.springframework.beans.BeanWrapperImpl;
+import java.util.*;
+import jakarta.persistence.criteria.Predicate;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.domain.Specification;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import com.gesmio.platform.recruitment.repository.JobApplicationRepository;
 
-/** Entity-specific CRUD implementation for Interview. */
 @Service
 @Transactional
 public class InterviewService {
-
-    private static final Set<String> RESERVED_PARAMS = Set.of("page", "size", "sort");
-    // Server-managed and credential/security fields are never client-updateable through generic entity binding.
-    private static final Set<String> NEVER_COPIED = Set.of(
-            "class", "id", "createdAt", "createdBy", "updatedAt", "updatedBy",
-            "passwordHash", "tokenHash", "secret", "secretKey", "recoveryCodes",
-            "mfaSecret", "resetToken", "verifiedAt", "approvedBy", "approvedAt",
-            "uploadedBy", "grantedBy", "revokedAt"
-    );
-    private static final List<String> AUTO_USER_PROPS = List.of(
-            "createdBy", "uploadedBy", "assignedBy", "grantedBy", "requestedBy", "authorUserId", "updatedBy"
-    );
-
     private final InterviewRepository repository;
     private final AuditService auditService;
+    private final InterviewFeedbackRepository interviewFeedbackRepository;
+    private final JobApplicationRepository applicationRepository;
 
-    public InterviewService(InterviewRepository repository, AuditService auditService) {
-        this.repository = repository;
-        this.auditService = auditService;
+    public InterviewService(InterviewRepository repository, AuditService auditService, JobApplicationRepository applicationRepository, InterviewFeedbackRepository interviewFeedbackRepository) {
+        this.repository=repository; this.auditService=auditService;
+        this.applicationRepository=applicationRepository; this.interviewFeedbackRepository=interviewFeedbackRepository;
     }
 
-    @Transactional(readOnly = true)
-    public PageResponse<Interview> list(Map<String, String> filters, Pageable pageable) {
-        QueryRequestGuard.validate(Interview.class, filters, pageable);
-        Specification<Interview> spec = (root, query, cb) -> {
-            List<Predicate> predicates = new ArrayList<>();
-            for (Map.Entry<String, String> entry : filters.entrySet()) {
-                if (RESERVED_PARAMS.contains(entry.getKey())) continue;
-                Path<Object> path;
-                try { path = root.get(entry.getKey()); }
-                catch (IllegalArgumentException ex) { throw new BadRequestException("Unknown filter field: " + entry.getKey()); }
-                predicates.add(cb.equal(path, convert(path.getJavaType(), entry.getKey(), entry.getValue())));
-            }
-            return cb.and(predicates.toArray(new Predicate[0]));
-        };
-        Page<Interview> page = repository.findAll(spec, pageable);
-        return PageResponse.of(page);
+    @Transactional(readOnly=true)
+    public PageResponse<Interview> list(Map<String,String> filters, Pageable pageable) {
+        Map<String,String> safe = filters == null ? Collections.emptyMap() : filters;
+        QueryRequestGuard.validate(Interview.class, safe, pageable);
+        Set<String> allowed = Set.of("jobApplicationId", "status", "interviewType");
+        for (String key : safe.keySet()) if (!Set.of("page","size","sort").contains(key) && !allowed.contains(key)) throw bad("Filtering by '"+key+"' is not supported");
+        pageable.getSort().forEach(order -> { if (!allowed.contains(order.getProperty())) throw bad("Sorting by '"+order.getProperty()+"' is not supported"); });
+        Specification<Interview> spec=(root,query,cb)->{ List<Predicate> ps=new ArrayList<>(); safe.forEach((k,v)->{ if (Set.of("page","size","sort").contains(k)) return; if(v==null || v.isBlank()) throw bad("Filter '"+k+"' cannot be blank"); ps.add(cb.equal(root.get(k), filterValue(k,v))); }); return cb.and(ps.toArray(new Predicate[0])); };
+        Page<Interview> page=repository.findAll(spec,pageable); return PageResponse.of(page);
     }
-
-    @Transactional(readOnly = true)
-    public Interview get(UUID id) {
-        return repository.findById(id).orElseThrow(() -> new ResourceNotFoundException("interviews not found: " + id));
-    }
-
+    @Transactional(readOnly=true)
+    public Interview get(UUID id) { if(id==null) throw bad("id is required"); return repository.findById(id).orElseThrow(()->new ResourceNotFoundException("Interview not found: "+id)); }
     public Interview create(Interview entity) {
-        UUID actor = SecurityUtils.currentUserIdOrNull();
-        EntityMutationGuard.prepareForCreate(entity, actor);
-        Interview saved = repository.save(entity);
-        auditService.record("CREATE", "interviews", entityId(saved), "SUCCESS");
-        return saved;
+        if(entity==null) throw bad("Request body is required");
+        requireExists(applicationRepository, entity.getJobApplicationId(), "Job application");
+        entity.setInterviewType(clean(entity.getInterviewType())); entity.setStatus(status(entity.getStatus(), Set.of("SCHEDULED","COMPLETED","CANCELLED","RESCHEDULED"), "interview status"));
+        if (entity.getScheduledAt()==null) throw bad("scheduledAt is required");
+        Interview saved=repository.save(entity); auditService.record("CREATE","Interview",saved.getId(),"SUCCESS"); return saved;
     }
-
     public Interview update(UUID id, Interview patch) {
-        Interview existing = get(id);
-        UUID actor = SecurityUtils.currentUserIdOrNull();
-        EntityMutationGuard.copyMutableNonNullProperties(patch, existing, actor);
-        Interview saved = repository.save(existing);
-        auditService.record("UPDATE", "interviews", id, "SUCCESS");
-        return saved;
+        if(patch==null) throw bad("Request body is required"); Interview existing=get(id);
+        if (patch.getJobApplicationId()!=null && !patch.getJobApplicationId().equals(existing.getJobApplicationId())) throw bad("jobApplicationId cannot be changed");
+        if (patch.getInterviewType()!=null) existing.setInterviewType(clean(patch.getInterviewType()));
+        if (patch.getScheduledAt()!=null) existing.setScheduledAt(patch.getScheduledAt());
+        if (patch.getStatus()!=null) existing.setStatus(status(patch.getStatus(), Set.of("SCHEDULED","COMPLETED","CANCELLED","RESCHEDULED"), "interview status"));
+        Interview saved=repository.save(existing); auditService.record("UPDATE","Interview",id,"SUCCESS"); return saved;
     }
-
-    public void delete(UUID id) {
-        Interview existing = get(id);
-        repository.delete(existing);
-        repository.flush();
-        auditService.record("DELETE", "interviews", id, "SUCCESS");
-    }
-
-    private UUID entityId(Interview entity) {
-        Object id = new BeanWrapperImpl(entity).getPropertyValue("id");
-        return (UUID) id;
-    }
-
-    private static Object convert(Class<?> target, String field, String raw) {
-        try {
-            if (target == String.class) return raw;
-            if (target == UUID.class) return UUID.fromString(raw);
-            if (target == Boolean.class || target == boolean.class) {
-                if (!"true".equalsIgnoreCase(raw) && !"false".equalsIgnoreCase(raw))
-                    throw new IllegalArgumentException("Expected true or false");
-                return Boolean.valueOf(raw);
-            }
-            if (target == Integer.class || target == int.class) return Integer.valueOf(raw);
-            if (target == Long.class || target == long.class) return Long.valueOf(raw);
-            if (target == BigDecimal.class) return new BigDecimal(raw);
-            if (target == LocalDate.class) return LocalDate.parse(raw);
-            if (target == Instant.class) return Instant.parse(raw);
-        } catch (RuntimeException ex) {
-            throw new BadRequestException("Invalid value for filter '" + field + "': " + raw);
-        }
-        throw new BadRequestException("Filtering by '" + field + "' is not supported");
-    }
+    public void delete(UUID id) { Interview existing=get(id); if(interviewFeedbackRepository.existsByInterviewId(id)) throw bad("Interview has feedback and cannot be deleted"); repository.delete(existing); repository.flush(); auditService.record("DELETE","Interview",id,"SUCCESS"); }
+    private static BadRequestException bad(String message) { return new BadRequestException(message); }
+    private static String required(String value,String field) { if(value==null || value.trim().isEmpty()) throw bad(field+" is required"); return value.trim(); }
+    private static String clean(String value) { return value==null?null:value.trim(); }
+    private static String email(String value) { String v=required(value,"email").toLowerCase(Locale.ROOT); if(!v.matches("^[A-Z0-9._%+-]+@[A-Z0-9.-]+\\.[A-Z]{2,}$")) throw bad("email format is invalid"); return v; }
+    private static String status(String value,Set<String> allowed,String field) { String v=required(value,field).toUpperCase(Locale.ROOT); if(!allowed.contains(v)) throw bad("Invalid "+field+": "+v); return v; }
+    private static Object filterValue(String field,String value) { try { if(field.endsWith("Id")) return UUID.fromString(value); return value; } catch(IllegalArgumentException ex) { throw bad("Invalid UUID for filter '"+field+"'"); } }
+    private static void validateDates(LocalDate offered,LocalDate deadline) { if(offered!=null && deadline!=null && deadline.isBefore(offered)) throw bad("responseDeadline cannot be before offeredAt"); }
+    private static void requireExists(org.springframework.data.jpa.repository.JpaRepository<?,UUID> repo,UUID id,String label) { if(id==null || !repo.existsById(id)) throw bad(label+" does not exist"); }
 }

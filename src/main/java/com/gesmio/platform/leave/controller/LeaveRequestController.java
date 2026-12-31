@@ -1,6 +1,6 @@
 package com.gesmio.platform.leave.controller;
 
-import com.gesmio.platform.common.crud.PageResponse;
+import com.gesmio.platform.common.dto.PageResponse;
 import com.gesmio.platform.leave.service.LeaveRequestService;
 import com.gesmio.platform.leave.entity.LeaveRequest;
 import jakarta.validation.Valid;

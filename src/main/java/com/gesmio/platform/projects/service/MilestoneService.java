@@ -1,128 +1,50 @@
 package com.gesmio.platform.projects.service;
 
-
-import com.gesmio.platform.common.security.QueryRequestGuard;
 import com.gesmio.platform.audit.service.AuditService;
-import com.gesmio.platform.common.crud.PageResponse;
+import com.gesmio.platform.common.dto.PageResponse;
 import com.gesmio.platform.common.exception.BadRequestException;
 import com.gesmio.platform.common.exception.ResourceNotFoundException;
-import com.gesmio.platform.common.security.SecurityUtils;
-import com.gesmio.platform.common.security.EntityMutationGuard;
+import com.gesmio.platform.common.security.QueryRequestGuard;
 import com.gesmio.platform.projects.entity.Milestone;
 import com.gesmio.platform.projects.repository.MilestoneRepository;
-import jakarta.persistence.criteria.Path;
+import com.gesmio.platform.projects.repository.ProjectRepository;
 import jakarta.persistence.criteria.Predicate;
-import java.beans.PropertyDescriptor;
-import java.math.BigDecimal;
-import java.time.Instant;
 import java.time.LocalDate;
 import java.util.ArrayList;
-import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
-import org.springframework.beans.BeanWrapper;
-import org.springframework.beans.BeanWrapperImpl;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.domain.Specification;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
-/** Entity-specific CRUD implementation for Milestone. */
 @Service
 @Transactional
 public class MilestoneService {
+    private static final Set<String> FILTERS=Set.of("projectId","name","dueDate","status");
+    private static final Set<String> RESERVED=Set.of("page","size","sort");
+    private static final Set<String> STATUSES=Set.of("PENDING","IN_PROGRESS","COMPLETED","CANCELLED");
+    private final MilestoneRepository repository; private final ProjectRepository projectRepository; private final AuditService auditService;
+    public MilestoneService(MilestoneRepository repository,ProjectRepository projectRepository,AuditService auditService){this.repository=repository;this.projectRepository=projectRepository;this.auditService=auditService;}
 
-    private static final Set<String> RESERVED_PARAMS = Set.of("page", "size", "sort");
-    // Server-managed and credential/security fields are never client-updateable through generic entity binding.
-    private static final Set<String> NEVER_COPIED = Set.of(
-            "class", "id", "createdAt", "createdBy", "updatedAt", "updatedBy",
-            "passwordHash", "tokenHash", "secret", "secretKey", "recoveryCodes",
-            "mfaSecret", "resetToken", "verifiedAt", "approvedBy", "approvedAt",
-            "uploadedBy", "grantedBy", "revokedAt"
-    );
-    private static final List<String> AUTO_USER_PROPS = List.of(
-            "createdBy", "uploadedBy", "assignedBy", "grantedBy", "requestedBy", "authorUserId", "updatedBy"
-    );
-
-    private final MilestoneRepository repository;
-    private final AuditService auditService;
-
-    public MilestoneService(MilestoneRepository repository, AuditService auditService) {
-        this.repository = repository;
-        this.auditService = auditService;
+    @Transactional(readOnly=true)
+    public PageResponse<Milestone> list(Map<String,String> filters,Pageable pageable){
+        Map<String,String> safe=filters==null?Map.of():filters;QueryRequestGuard.validate(Milestone.class,safe,pageable);
+        for(String k:safe.keySet())if(!RESERVED.contains(k)&&!FILTERS.contains(k))throw new BadRequestException("Filtering by '"+k+"' is not supported");
+        Specification<Milestone> spec=(root,q,cb)->{var ps=new ArrayList<Predicate>();safe.forEach((k,v)->{
+            if(RESERVED.contains(k))return;if(v==null||v.isBlank())throw new BadRequestException("Filter '"+k+"' cannot be empty");
+            try{switch(k){case "projectId"->ps.add(cb.equal(root.get(k),UUID.fromString(v.trim())));case "name"->ps.add(cb.like(cb.lower(root.get("name")),"%"+v.trim().toLowerCase(Locale.ROOT)+"%"));case "dueDate"->ps.add(cb.equal(root.get("dueDate"),LocalDate.parse(v.trim())));case "status"->ps.add(cb.equal(root.get("status"),status(v)));default->throw new BadRequestException("Unsupported filter: "+k);}}
+            catch(java.time.format.DateTimeParseException ex){throw new BadRequestException("dueDate must be yyyy-MM-dd");}catch(IllegalArgumentException ex){throw new BadRequestException("projectId must be a valid UUID");}
+        });return cb.and(ps.toArray(new Predicate[0]));};
+        Page<Milestone> page=repository.findAll(spec,pageable);return PageResponse.of(page);
     }
-
-    @Transactional(readOnly = true)
-    public PageResponse<Milestone> list(Map<String, String> filters, Pageable pageable) {
-        QueryRequestGuard.validate(Milestone.class, filters, pageable);
-        Specification<Milestone> spec = (root, query, cb) -> {
-            List<Predicate> predicates = new ArrayList<>();
-            for (Map.Entry<String, String> entry : filters.entrySet()) {
-                if (RESERVED_PARAMS.contains(entry.getKey())) continue;
-                Path<Object> path;
-                try { path = root.get(entry.getKey()); }
-                catch (IllegalArgumentException ex) { throw new BadRequestException("Unknown filter field: " + entry.getKey()); }
-                predicates.add(cb.equal(path, convert(path.getJavaType(), entry.getKey(), entry.getValue())));
-            }
-            return cb.and(predicates.toArray(new Predicate[0]));
-        };
-        Page<Milestone> page = repository.findAll(spec, pageable);
-        return PageResponse.of(page);
-    }
-
-    @Transactional(readOnly = true)
-    public Milestone get(UUID id) {
-        return repository.findById(id).orElseThrow(() -> new ResourceNotFoundException("milestones not found: " + id));
-    }
-
-    public Milestone create(Milestone entity) {
-        UUID actor = SecurityUtils.currentUserIdOrNull();
-        EntityMutationGuard.prepareForCreate(entity, actor);
-        Milestone saved = repository.save(entity);
-        auditService.record("CREATE", "milestones", entityId(saved), "SUCCESS");
-        return saved;
-    }
-
-    public Milestone update(UUID id, Milestone patch) {
-        Milestone existing = get(id);
-        UUID actor = SecurityUtils.currentUserIdOrNull();
-        EntityMutationGuard.copyMutableNonNullProperties(patch, existing, actor);
-        Milestone saved = repository.save(existing);
-        auditService.record("UPDATE", "milestones", id, "SUCCESS");
-        return saved;
-    }
-
-    public void delete(UUID id) {
-        Milestone existing = get(id);
-        repository.delete(existing);
-        repository.flush();
-        auditService.record("DELETE", "milestones", id, "SUCCESS");
-    }
-
-    private UUID entityId(Milestone entity) {
-        Object id = new BeanWrapperImpl(entity).getPropertyValue("id");
-        return (UUID) id;
-    }
-
-    private static Object convert(Class<?> target, String field, String raw) {
-        try {
-            if (target == String.class) return raw;
-            if (target == UUID.class) return UUID.fromString(raw);
-            if (target == Boolean.class || target == boolean.class) {
-                if (!"true".equalsIgnoreCase(raw) && !"false".equalsIgnoreCase(raw))
-                    throw new IllegalArgumentException("Expected true or false");
-                return Boolean.valueOf(raw);
-            }
-            if (target == Integer.class || target == int.class) return Integer.valueOf(raw);
-            if (target == Long.class || target == long.class) return Long.valueOf(raw);
-            if (target == BigDecimal.class) return new BigDecimal(raw);
-            if (target == LocalDate.class) return LocalDate.parse(raw);
-            if (target == Instant.class) return Instant.parse(raw);
-        } catch (RuntimeException ex) {
-            throw new BadRequestException("Invalid value for filter '" + field + "': " + raw);
-        }
-        throw new BadRequestException("Filtering by '" + field + "' is not supported");
-    }
+    @Transactional(readOnly=true) public Milestone get(UUID id){if(id==null)throw new BadRequestException("Milestone ID is required");return repository.findById(id).orElseThrow(()->new ResourceNotFoundException("Milestone not found: "+id));}
+    public Milestone create(Milestone request){if(request==null)throw new BadRequestException("Milestone request is required");Milestone e=new Milestone();e.setProjectId(request.getProjectId());e.setName(request.getName());e.setDescription(request.getDescription());e.setDueDate(request.getDueDate());e.setStatus(request.getStatus()==null?"PENDING":request.getStatus());validate(e);Milestone saved=repository.save(e);auditService.record("CREATE","milestones",saved.getId(),"SUCCESS");return saved;}
+    public Milestone update(UUID id,Milestone patch){if(patch==null)throw new BadRequestException("Milestone update is required");Milestone e=get(id);if(patch.getProjectId()!=null)e.setProjectId(patch.getProjectId());if(patch.getName()!=null)e.setName(patch.getName());if(patch.getDescription()!=null)e.setDescription(patch.getDescription());if(patch.getDueDate()!=null)e.setDueDate(patch.getDueDate());if(patch.getStatus()!=null)e.setStatus(patch.getStatus());validate(e);Milestone saved=repository.save(e);auditService.record("UPDATE","milestones",id,"SUCCESS");return saved;}
+    public void delete(UUID id){Milestone e=get(id);repository.delete(e);repository.flush();auditService.record("DELETE","milestones",id,"SUCCESS");}
+    private void validate(Milestone e){if(e.getProjectId()==null||!projectRepository.existsById(e.getProjectId()))throw new BadRequestException("A valid project ID is required");if(e.getName()==null||e.getName().isBlank())throw new BadRequestException("Milestone name is required");e.setName(e.getName().trim());if(e.getName().length()>255)throw new BadRequestException("Milestone name must not exceed 255 characters");if(e.getDescription()!=null){e.setDescription(e.getDescription().trim());if(e.getDescription().length()>5000)throw new BadRequestException("Description must not exceed 5000 characters");}e.setStatus(status(e.getStatus()));}
+    private String status(String raw){String s=raw==null?"":raw.trim().toUpperCase(Locale.ROOT);if(!STATUSES.contains(s))throw new BadRequestException("Invalid milestone status: "+raw);return s;}
 }

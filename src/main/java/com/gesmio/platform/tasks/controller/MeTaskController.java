@@ -1,8 +1,6 @@
 package com.gesmio.platform.tasks.controller;
 
-import com.gesmio.platform.audit.service.AuditService;
-import com.gesmio.platform.common.exception.BusinessException;
-import com.gesmio.platform.common.exception.ResourceNotFoundException;
+import com.gesmio.platform.common.exception.BadRequestException;
 import com.gesmio.platform.employees.entity.Employee;
 import com.gesmio.platform.employees.service.CurrentEmployeeService;
 import com.gesmio.platform.projects.entity.Project;
@@ -12,9 +10,12 @@ import com.gesmio.platform.tasks.entity.Task;
 import com.gesmio.platform.tasks.entity.TaskAssignment;
 import com.gesmio.platform.tasks.repository.TaskAssignmentRepository;
 import com.gesmio.platform.tasks.repository.TaskRepository;
+import com.gesmio.platform.tasks.service.TaskService;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.NotBlank;
+import jakarta.validation.constraints.Pattern;
 import java.util.List;
+import java.util.Locale;
 import java.util.Set;
 import java.util.UUID;
 import org.springframework.transaction.annotation.Transactional;
@@ -25,66 +26,82 @@ import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 
-/** "My work": tasks assigned to me, projects I belong to, and status updates on my tasks. */
 @RestController
 @RequestMapping("/api/v1/me")
 @Transactional
 public class MeTaskController {
 
-    public record StatusRequest(@NotBlank String status) {
-    }
+    private static final Set<String> STATUSES =
+            Set.of("TODO", "IN_PROGRESS", "BLOCKED", "IN_REVIEW", "DONE");
 
-    private static final Set<String> STATUSES = Set.of("TODO", "IN_PROGRESS", "BLOCKED", "IN_REVIEW", "DONE");
+    public record StatusRequest(
+            @NotBlank(message = "Task status is required")
+            @Pattern(
+                    regexp = "(?i)^(TODO|IN_PROGRESS|BLOCKED|IN_REVIEW|DONE)$",
+                    message = "Status must be TODO, IN_PROGRESS, BLOCKED, IN_REVIEW or DONE")
+            String status) {
+    }
 
     private final CurrentEmployeeService currentEmployee;
     private final TaskAssignmentRepository assignments;
     private final TaskRepository tasks;
     private final ProjectMemberRepository members;
     private final ProjectRepository projects;
-    private final AuditService audit;
+    private final TaskService taskService;
 
-    public MeTaskController(CurrentEmployeeService currentEmployee, TaskAssignmentRepository assignments,
-                            TaskRepository tasks, ProjectMemberRepository members, ProjectRepository projects,
-                            AuditService audit) {
+    public MeTaskController(
+            CurrentEmployeeService currentEmployee,
+            TaskAssignmentRepository assignments,
+            TaskRepository tasks,
+            ProjectMemberRepository members,
+            ProjectRepository projects,
+            TaskService taskService) {
         this.currentEmployee = currentEmployee;
         this.assignments = assignments;
         this.tasks = tasks;
         this.members = members;
         this.projects = projects;
-        this.audit = audit;
+        this.taskService = taskService;
     }
 
     @GetMapping("/tasks")
     @Transactional(readOnly = true)
     public List<Task> myTasks() {
-        Employee e = currentEmployee.require();
-        List<UUID> taskIds = assignments.findByEmployeeIdAndRevokedAtIsNull(e.getId()).stream()
-                .map(TaskAssignment::getTaskId).distinct().toList();
+        Employee employee = currentEmployee.require();
+        List<UUID> taskIds = assignments
+                .findByEmployeeIdAndRevokedAtIsNull(employee.getId())
+                .stream()
+                .map(TaskAssignment::getTaskId)
+                .distinct()
+                .toList();
         return tasks.findAllById(taskIds);
     }
 
     @GetMapping("/projects")
     @Transactional(readOnly = true)
     public List<Project> myProjects() {
-        Employee e = currentEmployee.require();
-        List<UUID> projectIds = members.findByEmployeeIdAndLeftAtIsNull(e.getId()).stream()
-                .map(m -> m.getProjectId()).distinct().toList();
+        Employee employee = currentEmployee.require();
+        List<UUID> projectIds = members
+                .findByEmployeeIdAndLeftAtIsNull(employee.getId())
+                .stream()
+                .map(member -> member.getProjectId())
+                .distinct()
+                .toList();
         return projects.findAllById(projectIds);
     }
 
     @PostMapping("/tasks/{id}/status")
-    public Task updateStatus(@PathVariable UUID id, @Valid @RequestBody StatusRequest body) {
-        String status = body.status().trim().toUpperCase();
+    public Task updateStatus(
+            @PathVariable UUID id,
+            @Valid @RequestBody StatusRequest body) {
+        if (body == null || body.status() == null || body.status().isBlank()) {
+            throw new BadRequestException("Task status is required");
+        }
+        String status = body.status().trim().toUpperCase(Locale.ROOT);
         if (!STATUSES.contains(status)) {
-            throw new BusinessException("status must be one of " + STATUSES);
+            throw new BadRequestException("Invalid task status");
         }
-        Employee e = currentEmployee.require();
-        if (!assignments.existsByTaskIdAndEmployeeIdAndRevokedAtIsNull(id, e.getId())) {
-            throw new ResourceNotFoundException("Task not found or not assigned to you");
-        }
-        Task task = tasks.findById(id).orElseThrow(() -> new ResourceNotFoundException("Task not found"));
-        task.setStatus(status);
-        audit.record("TASK_STATUS", "tasks", id, "SUCCESS");
-        return task;
+        Employee employee = currentEmployee.require();
+        return taskService.updateAssignedTaskStatus(id, employee.getId(), status);
     }
 }

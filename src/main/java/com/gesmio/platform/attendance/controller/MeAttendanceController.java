@@ -1,3 +1,4 @@
+
 package com.gesmio.platform.attendance.controller;
 
 import com.gesmio.platform.attendance.dto.AttendanceDtos.AdjustmentRequest;
@@ -5,7 +6,7 @@ import com.gesmio.platform.attendance.dto.AttendanceDtos.CheckInRequest;
 import com.gesmio.platform.attendance.entity.AttendanceAdjustment;
 import com.gesmio.platform.attendance.entity.AttendanceRecord;
 import com.gesmio.platform.attendance.service.AttendanceService;
-import com.gesmio.platform.common.crud.PageResponse;
+import com.gesmio.platform.common.dto.PageResponse;
 import com.gesmio.platform.common.exception.BadRequestException;
 import com.gesmio.platform.employees.service.CurrentEmployeeService;
 import jakarta.validation.Valid;
@@ -27,18 +28,30 @@ import org.springframework.web.bind.annotation.RestController;
 @RequestMapping("/api/v1/me/attendance")
 public class MeAttendanceController {
 
+    private static final int MAX_HISTORY_DAYS = 366;
+
     private final AttendanceService service;
     private final CurrentEmployeeService currentEmployee;
 
-    public MeAttendanceController(AttendanceService service, CurrentEmployeeService currentEmployee) {
+    public MeAttendanceController(
+            AttendanceService service,
+            CurrentEmployeeService currentEmployee
+    ) {
         this.service = service;
         this.currentEmployee = currentEmployee;
     }
 
     @PostMapping("/check-in")
     @ResponseStatus(HttpStatus.CREATED)
-    public AttendanceRecord checkIn(@Valid @RequestBody(required = false) CheckInRequest body) {
-        return service.checkIn(currentEmployee.require(), body != null ? body.workMode() : null);
+    public AttendanceRecord checkIn(
+            @Valid @RequestBody(required = false) CheckInRequest body
+    ) {
+        String workMode = body != null ? body.workMode() : null;
+
+        return service.checkIn(
+                currentEmployee.require(),
+                workMode
+        );
     }
 
     @PostMapping("/check-out")
@@ -46,24 +59,74 @@ public class MeAttendanceController {
         return service.checkOut(currentEmployee.require());
     }
 
-    /** GET ?from=2026-11-01&to=2026-11-30 (defaults to the current month) */
     @GetMapping
     public PageResponse<AttendanceRecord> history(
-            @RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate from,
-            @RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate to,
-            @PageableDefault(size = 31, sort = "attendanceDate", direction = Sort.Direction.DESC) Pageable pageable) {
+            @RequestParam(required = false)
+            @DateTimeFormat(iso = DateTimeFormat.ISO.DATE)
+            LocalDate from,
+
+            @RequestParam(required = false)
+            @DateTimeFormat(iso = DateTimeFormat.ISO.DATE)
+            LocalDate to,
+
+            @PageableDefault(
+                    size = 31,
+                    sort = "attendanceDate",
+                    direction = Sort.Direction.DESC
+            )
+            Pageable pageable
+    ) {
         LocalDate today = service.today();
-        LocalDate start = from != null ? from : today.withDayOfMonth(1);
-        LocalDate end = to != null ? to : today.withDayOfMonth(today.lengthOfMonth());
-        if (end.isBefore(start)) {
-            throw new BadRequestException("The 'to' date cannot be before the 'from' date");
+
+        LocalDate start = from != null
+                ? from
+                : today.withDayOfMonth(1);
+
+        LocalDate end = to != null
+                ? to
+                : today;
+
+        if (start.isAfter(end)) {
+            throw new BadRequestException(
+                    "The 'from' date cannot be after the 'to' date"
+            );
         }
-        return service.history(currentEmployee.require(), start, end, pageable);
+
+        if (start.isAfter(today)) {
+            throw new BadRequestException(
+                    "Attendance history cannot start in the future"
+            );
+        }
+
+        if (end.isAfter(today)) {
+            throw new BadRequestException(
+                    "Attendance history cannot end in the future"
+            );
+        }
+
+        if (java.time.temporal.ChronoUnit.DAYS.between(start, end)
+                >= MAX_HISTORY_DAYS) {
+            throw new BadRequestException(
+                    "Attendance history range cannot exceed 366 days"
+            );
+        }
+
+        return service.history(
+                currentEmployee.require(),
+                start,
+                end,
+                pageable
+        );
     }
 
     @PostMapping("/adjustments")
     @ResponseStatus(HttpStatus.CREATED)
-    public AttendanceAdjustment requestAdjustment(@Valid @RequestBody AdjustmentRequest body) {
-        return service.requestAdjustment(currentEmployee.require(), body);
+    public AttendanceAdjustment requestAdjustment(
+            @Valid @RequestBody AdjustmentRequest body
+    ) {
+        return service.requestAdjustment(
+                currentEmployee.require(),
+                body
+        );
     }
 }
