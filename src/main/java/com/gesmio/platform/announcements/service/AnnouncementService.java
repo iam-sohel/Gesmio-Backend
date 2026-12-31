@@ -52,8 +52,16 @@ public class AnnouncementService {
                 throw new BadRequestException("Filtering by '" + key + "' is not supported");
             }
         }
+        boolean privileged = SecurityUtils.isPrivileged() || SecurityUtils.hasAuthority("PERM_ANNOUNCEMENT_WRITE");
         Specification<Announcement> spec = (root, query, cb) -> {
             List<Predicate> predicates = new ArrayList<>();
+            if (!privileged) {
+                Instant now = Instant.now();
+                predicates.add(cb.equal(root.get("status"), "PUBLISHED"));
+                predicates.add(cb.equal(root.get("audienceType"), "ALL"));
+                predicates.add(cb.or(cb.isNull(root.get("publishAt")), cb.lessThanOrEqualTo(root.get("publishAt"), now)));
+                predicates.add(cb.or(cb.isNull(root.get("expiresAt")), cb.greaterThan(root.get("expiresAt"), now)));
+            }
             for (Map.Entry<String, String> entry : safe.entrySet()) {
                 String field = entry.getKey();
                 if (RESERVED_PARAMS.contains(field)) continue;
@@ -79,7 +87,17 @@ public class AnnouncementService {
     @Transactional(readOnly = true)
     public Announcement get(UUID id) {
         if (id == null) throw new BadRequestException("Announcement ID is required");
-        return repository.findById(id).orElseThrow(() -> new ResourceNotFoundException("Announcement not found: " + id));
+        Announcement announcement = repository.findById(id)
+                .orElseThrow(() -> new ResourceNotFoundException("Announcement not found: " + id));
+        if (!SecurityUtils.isPrivileged() && !SecurityUtils.hasAuthority("PERM_ANNOUNCEMENT_WRITE")) {
+            Instant now = Instant.now();
+            boolean visible = "PUBLISHED".equals(announcement.getStatus())
+                    && "ALL".equals(announcement.getAudienceType())
+                    && (announcement.getPublishAt() == null || !announcement.getPublishAt().isAfter(now))
+                    && (announcement.getExpiresAt() == null || announcement.getExpiresAt().isAfter(now));
+            if (!visible) throw new ResourceNotFoundException("Announcement not found: " + id);
+        }
+        return announcement;
     }
 
     public Announcement create(Announcement request) {
@@ -108,6 +126,7 @@ public class AnnouncementService {
     public Announcement update(UUID id, Announcement patch) {
         if (patch == null) throw new BadRequestException("Announcement update request is required");
         Announcement existing = get(id);
+        enforceManageAccess(existing);
         String title = patch.getTitle() == null ? existing.getTitle() : normalize(patch.getTitle());
         String content = patch.getContent() == null ? existing.getContent() : normalize(patch.getContent());
         String audience = patch.getAudienceType() == null ? existing.getAudienceType() : normalizeUpper(patch.getAudienceType());
@@ -132,12 +151,22 @@ public class AnnouncementService {
 
     public void delete(UUID id) {
         Announcement existing = get(id);
+        enforceManageAccess(existing);
         if (targetRepository.existsByAnnouncementId(id)) {
             throw new BadRequestException("Announcement cannot be deleted while department targets exist; delete its targets first");
         }
         repository.delete(existing);
         repository.flush();
         auditService.record("DELETE", "announcements", id, "SUCCESS");
+    }
+
+    private void enforceManageAccess(Announcement announcement) {
+        if (SecurityUtils.isPrivileged()) return;
+        UUID currentUserId = SecurityUtils.currentUserId();
+        if (announcement.getCreatedBy() == null || !announcement.getCreatedBy().equals(currentUserId)) {
+            throw new org.springframework.security.access.AccessDeniedException(
+                    "Only the announcement creator or an administrator can modify this announcement");
+        }
     }
 
     private void validateText(String title, String content) {

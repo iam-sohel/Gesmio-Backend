@@ -12,6 +12,7 @@ import org.springframework.security.access.AccessDeniedException;
 import org.springframework.web.bind.MethodArgumentNotValidException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
+import jakarta.servlet.http.HttpServletResponse;
 import org.springframework.web.method.annotation.MethodArgumentTypeMismatchException;
 
 @RestControllerAdvice
@@ -40,10 +41,11 @@ public class GlobalExceptionHandler {
     }
 
     @ExceptionHandler(RateLimitExceededException.class)
-    public ProblemDetail rateLimited(RateLimitExceededException ex) {
+    public ProblemDetail rateLimited(RateLimitExceededException ex, HttpServletResponse response) {
         ProblemDetail problem = ProblemDetail.forStatusAndDetail(
                 HttpStatus.TOO_MANY_REQUESTS, ex.getMessage());
-        problem.setProperty("retryAfterSeconds", 900);
+        problem.setProperty("retryAfterSeconds", ex.getRetryAfterSeconds());
+        response.setHeader("Retry-After", Integer.toString(ex.getRetryAfterSeconds()));
         return problem;
     }
 

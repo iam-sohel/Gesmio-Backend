@@ -38,18 +38,20 @@ public class TaskAssignmentService {
     private final EmployeeRepository employees;
     private final ProjectMemberRepository projectMembers;
     private final AuditService auditService;
+    private final TaskService taskService;
 
     public TaskAssignmentService(
             TaskAssignmentRepository repository,
             TaskRepository tasks,
             EmployeeRepository employees,
             ProjectMemberRepository projectMembers,
-            AuditService auditService) {
+            AuditService auditService, TaskService taskService) {
         this.repository = repository;
         this.tasks = tasks;
         this.employees = employees;
         this.projectMembers = projectMembers;
         this.auditService = auditService;
+        this.taskService = taskService;
     }
 
     @Transactional(readOnly = true)
@@ -84,6 +86,11 @@ public class TaskAssignmentService {
             return cb.and(predicates.toArray(new Predicate[0]));
         };
 
+        String taskFilter = filters.get("taskId");
+        if (!SecurityUtils.isPrivileged() && !SecurityUtils.hasAuthority("PERM_TASK_READ")
+                && (taskFilter == null || taskFilter.isBlank()))
+            throw new org.springframework.security.access.AccessDeniedException("A taskId filter is required for scoped assignment queries");
+        if (taskFilter != null && !taskFilter.isBlank()) taskService.get(parseUuid("taskId", taskFilter));
         Page<TaskAssignment> page = repository.findAll(spec, pageable);
         return PageResponse.of(page);
     }
@@ -93,13 +100,15 @@ public class TaskAssignmentService {
         if (id == null) {
             throw new BadRequestException("Task assignment ID is required");
         }
-        return repository.findById(id)
-                .orElseThrow(() -> new ResourceNotFoundException(
-                        "Task assignment not found: " + id));
+        TaskAssignment assignment = repository.findById(id)
+                .orElseThrow(() -> new ResourceNotFoundException("Task assignment not found: " + id));
+        taskService.get(assignment.getTaskId());
+        return assignment;
     }
 
     public TaskAssignment create(TaskAssignment request) {
         validateRequiredFields(request);
+        taskService.assertTaskWriteAccess(request.getTaskId());
         Task task = tasks.findById(request.getTaskId())
                 .orElseThrow(() -> new ResourceNotFoundException("Task not found"));
         if (!employees.existsById(request.getEmployeeId())) {
@@ -145,6 +154,7 @@ public class TaskAssignmentService {
             throw new BadRequestException("Task assignment request body is required");
         }
         TaskAssignment existing = get(id);
+        taskService.assertTaskWriteAccess(existing.getTaskId());
         if (existing.getRevokedAt() != null) {
             throw new ConflictException("Revoked task assignment cannot be updated");
         }
@@ -179,6 +189,7 @@ public class TaskAssignmentService {
      */
     public void delete(UUID id) {
         TaskAssignment existing = get(id);
+        taskService.assertTaskWriteAccess(existing.getTaskId());
         if (existing.getRevokedAt() != null) {
             throw new ConflictException("Task assignment is already revoked");
         }

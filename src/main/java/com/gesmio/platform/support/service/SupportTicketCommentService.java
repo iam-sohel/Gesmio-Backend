@@ -10,6 +10,7 @@ import com.gesmio.platform.support.entity.SupportTicket;
 import com.gesmio.platform.support.entity.SupportTicketComment;
 import com.gesmio.platform.support.repository.SupportTicketCommentRepository;
 import com.gesmio.platform.support.repository.SupportTicketRepository;
+import com.gesmio.platform.employees.service.CurrentEmployeeService;
 import jakarta.persistence.criteria.Predicate;
 import java.util.ArrayList;
 import java.util.Map;
@@ -29,11 +30,13 @@ public class SupportTicketCommentService {
     private final SupportTicketCommentRepository repository;
     private final SupportTicketRepository ticketRepository;
     private final AuditService auditService;
+    private final CurrentEmployeeService currentEmployeeService;
 
-    public SupportTicketCommentService(SupportTicketCommentRepository repository, SupportTicketRepository ticketRepository, AuditService auditService) {
+    public SupportTicketCommentService(SupportTicketCommentRepository repository, SupportTicketRepository ticketRepository, AuditService auditService, CurrentEmployeeService currentEmployeeService) {
         this.repository = repository;
         this.ticketRepository = ticketRepository;
         this.auditService = auditService;
+        this.currentEmployeeService = currentEmployeeService;
     }
 
     @Transactional(readOnly = true)
@@ -62,6 +65,21 @@ public class SupportTicketCommentService {
             });
             return cb.and(predicates.toArray(new Predicate[0]));
         };
+        if (!SecurityUtils.isPrivileged()) {
+            UUID employeeId = currentEmployeeService.require().getId();
+            UUID userId = SecurityUtils.currentUserId();
+            spec = spec.and((root, query, cb) -> {
+                var ticketSubquery = query.subquery(UUID.class);
+                var ticketRoot = ticketSubquery.from(SupportTicket.class);
+                ticketSubquery.select(ticketRoot.get("id")).where(
+                        cb.equal(ticketRoot.get("id"), root.get("ticketId")),
+                        cb.or(cb.equal(ticketRoot.get("requesterEmployeeId"), employeeId),
+                              cb.equal(ticketRoot.get("assignedToUserId"), userId)));
+                return cb.exists(ticketSubquery);
+            });
+            // Internal notes must never be visible to ordinary requesters or assigned agents.
+            spec = spec.and((root, query, cb) -> cb.isFalse(root.get("isInternal")));
+        }
         Page<SupportTicketComment> page = repository.findAll(spec, pageable);
         return PageResponse.of(page);
     }
@@ -69,7 +87,16 @@ public class SupportTicketCommentService {
     @Transactional(readOnly = true)
     public SupportTicketComment get(UUID id) {
         if (id == null) throw new BadRequestException("Support comment ID is required");
-        return repository.findById(id).orElseThrow(() -> new ResourceNotFoundException("Support comment not found: " + id));
+        SupportTicketComment comment = repository.findById(id).orElseThrow(() -> new ResourceNotFoundException("Support comment not found: " + id));
+        SupportTicket ticket = ticketRepository.findById(comment.getTicketId())
+                .orElseThrow(() -> new ResourceNotFoundException("Support ticket not found"));
+        if (!SecurityUtils.isPrivileged() && Boolean.TRUE.equals(comment.getIsInternal()))
+            throw new ResourceNotFoundException("Support comment not found: " + id);
+        if (!SecurityUtils.isPrivileged()
+                && !ticket.getRequesterEmployeeId().equals(currentEmployeeService.require().getId())
+                && !SecurityUtils.currentUserId().equals(ticket.getAssignedToUserId()))
+            throw new ResourceNotFoundException("Support comment not found: " + id);
+        return comment;
     }
 
     public SupportTicketComment create(SupportTicketComment request) {
@@ -77,6 +104,10 @@ public class SupportTicketCommentService {
         if (request.getTicketId() == null) throw new BadRequestException("Ticket ID is required");
         SupportTicket ticket = ticketRepository.findById(request.getTicketId())
                 .orElseThrow(() -> new ResourceNotFoundException("Support ticket not found: " + request.getTicketId()));
+        if (!SecurityUtils.isPrivileged()
+                && !ticket.getRequesterEmployeeId().equals(currentEmployeeService.require().getId())
+                && !SecurityUtils.currentUserId().equals(ticket.getAssignedToUserId()))
+            throw new ResourceNotFoundException("Support ticket not found: " + ticket.getId());
         String comment = request.getComment() == null ? "" : request.getComment().trim();
         if (comment.isEmpty()) throw new BadRequestException("Comment is required");
         SupportTicketComment entity = new SupportTicketComment();

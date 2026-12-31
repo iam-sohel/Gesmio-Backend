@@ -48,13 +48,14 @@ public class JobOpeningService {
     public JobOpening get(UUID id) { if(id==null) throw bad("id is required"); return repository.findById(id).orElseThrow(()->new ResourceNotFoundException("JobOpening not found: "+id)); }
     public JobOpening create(JobOpening entity) {
         if(entity==null) throw bad("Request body is required");
+        entity.setCreatedBy(SecurityUtils.currentUserId());
         entity.setTitle(required(entity.getTitle(), "title")); entity.setStatus(status(entity.getStatus(), Set.of("OPEN","CLOSED","ON_HOLD","CANCELLED"), "job opening status"));
         entity.setDescription(clean(entity.getDescription())); entity.setEmploymentType(clean(entity.getEmploymentType()));
         if (entity.getClosingDate()!=null && entity.getClosingDate().isBefore(LocalDate.now())) throw bad("closingDate cannot be in the past");
         JobOpening saved=repository.save(entity); auditService.record("CREATE","JobOpening",saved.getId(),"SUCCESS"); return saved;
     }
     public JobOpening update(UUID id, JobOpening patch) {
-        if(patch==null) throw bad("Request body is required"); JobOpening existing=get(id);
+        if(patch==null) throw bad("Request body is required"); JobOpening existing=get(id); assertCanManage(existing);
         if (patch.getDepartmentId()!=null) existing.setDepartmentId(patch.getDepartmentId());
         if (patch.getHiringManagerId()!=null) existing.setHiringManagerId(patch.getHiringManagerId());
         if (patch.getTitle()!=null) existing.setTitle(required(patch.getTitle(), "title"));
@@ -64,7 +65,12 @@ public class JobOpeningService {
         if (patch.getClosingDate()!=null) { if (patch.getClosingDate().isBefore(LocalDate.now())) throw bad("closingDate cannot be in the past"); existing.setClosingDate(patch.getClosingDate()); }
         JobOpening saved=repository.save(existing); auditService.record("UPDATE","JobOpening",id,"SUCCESS"); return saved;
     }
-    public void delete(UUID id) { JobOpening existing=get(id); if(jobApplicationRepository.existsByJobOpeningId(id)) throw bad("Job opening has applications and cannot be deleted"); repository.delete(existing); repository.flush(); auditService.record("DELETE","JobOpening",id,"SUCCESS"); }
+    public void delete(UUID id) { JobOpening existing=get(id); assertCanManage(existing); if(jobApplicationRepository.existsByJobOpeningId(id)) throw bad("Job opening has applications and cannot be deleted"); repository.delete(existing); repository.flush(); auditService.record("DELETE","JobOpening",id,"SUCCESS"); }
+    private static void assertCanManage(JobOpening opening) {
+        if (!SecurityUtils.isPrivileged() && (opening.getCreatedBy() == null || !opening.getCreatedBy().equals(SecurityUtils.currentUserId()))) {
+            throw new org.springframework.security.access.AccessDeniedException("You can manage only job openings you created");
+        }
+    }
     private static BadRequestException bad(String message) { return new BadRequestException(message); }
     private static String required(String value,String field) { if(value==null || value.trim().isEmpty()) throw bad(field+" is required"); return value.trim(); }
     private static String clean(String value) { return value==null?null:value.trim(); }

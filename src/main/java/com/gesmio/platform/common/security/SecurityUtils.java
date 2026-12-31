@@ -36,6 +36,11 @@ public final class SecurityUtils {
         return auth != null && auth.getAuthorities().stream().anyMatch(a -> a.getAuthority().equals("ROLE_" + role));
     }
 
+    public static boolean hasAuthority(String authority) {
+        Authentication auth = SecurityContextHolder.getContext().getAuthentication();
+        return auth != null && auth.getAuthorities().stream().anyMatch(a -> a.getAuthority().equals(authority));
+    }
+
     public static boolean isPrivileged() {
         return hasRole("ADMIN") || hasRole("HR");
     }

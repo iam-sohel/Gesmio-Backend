@@ -33,8 +33,12 @@ public class AuthController {
 
     public record LoginRequest(
             @NotBlank @Email String email,
-            @NotBlank String password
+            @NotBlank @Size(max = 100) String password,
+            @Size(max = 20) String mfaCode
     ) {}
+
+    public record MfaCodeRequest(@NotBlank @Size(max = 32) String code) {}
+    public record MfaEnrollmentRequest(@NotBlank @Size(max = 100) String currentPassword) {}
 
     public record ChangePasswordRequest(
             @NotBlank String currentPassword,
@@ -47,6 +51,7 @@ public class AuthController {
     private final AuditService audit;
     private final SessionRepository sessions;
     private final LoginRateLimitService loginRateLimit;
+    private final MfaService mfaService;
 
     public AuthController(
             AuthService authService,
@@ -54,7 +59,8 @@ public class AuthController {
             PasswordEncoder encoder,
             AuditService audit,
             SessionRepository sessions,
-            LoginRateLimitService loginRateLimit
+            LoginRateLimitService loginRateLimit,
+            MfaService mfaService
     ) {
         this.authService = authService;
         this.users = users;
@@ -62,6 +68,7 @@ public class AuthController {
         this.audit = audit;
         this.sessions = sessions;
         this.loginRateLimit = loginRateLimit;
+        this.mfaService = mfaService;
     }
 
     /**
@@ -74,12 +81,47 @@ public class AuthController {
     ) {
         String remoteAddress = httpRequest.getRemoteAddr();
         loginRateLimit.assertAllowed(request.email(), remoteAddress);
-        AuthService.LoginResult result = authService.login(
-                request.email(),
-                request.password()
-        );
-        loginRateLimit.clearAfterSuccessfulLogin(request.email(), remoteAddress);
+        AuthService.LoginResult result =
+                authService.login(request.email(), request.password(), request.mfaCode());
+        // Clear both email and IP buckets only after the full login succeeds.
+        // A password-only MFA challenge is not a completed authentication.
+        if (!result.mfaRequired()) {
+            loginRateLimit.clearAfterSuccessfulLogin(request.email(), remoteAddress);
+        }
         return result;
+    }
+
+    /**
+     * Start TOTP enrollment. The returned secret/URI must be shown only once to the user.
+     */
+    @PostMapping("/mfa/enroll")
+    public MfaService.Enrollment beginMfaEnrollment(@Valid @RequestBody MfaEnrollmentRequest request) {
+        User user = users.findById(SecurityUtils.currentUserId())
+                .orElseThrow(() -> new com.gesmio.platform.common.exception.ResourceNotFoundException("User not found"));
+        if (!encoder.matches(request.currentPassword(), user.getPasswordHash())) {
+            throw new BadRequestException("Current password is incorrect");
+        }
+        return mfaService.beginEnrollment(user.getId(), user.getEmail());
+    }
+
+    /**
+     * Verify first TOTP code and enable MFA. Recovery codes are returned once.
+     */
+    @PostMapping("/mfa/confirm")
+    public MfaService.EnabledResult confirmMfaEnrollment(@Valid @RequestBody MfaCodeRequest request,
+                                                           HttpServletRequest httpRequest) {
+        loginRateLimit.assertAllowed("mfa:" + SecurityUtils.currentUserId(), httpRequest.getRemoteAddr());
+        return mfaService.confirmEnrollment(SecurityUtils.currentUserId(), request.code());
+    }
+
+    /**
+     * Disable MFA only after proving possession of an authenticator/recovery code.
+     */
+    @PostMapping("/mfa/disable")
+    public void disableMfa(@Valid @RequestBody MfaCodeRequest request, HttpServletRequest httpRequest) {
+        loginRateLimit.assertAllowed("mfa:" + SecurityUtils.currentUserId(), httpRequest.getRemoteAddr());
+        mfaService.disable(SecurityUtils.currentUserId(), request.code());
+        authService.logoutAll(SecurityUtils.currentUserId());
     }
 
     /**
@@ -90,6 +132,25 @@ public class AuthController {
         return authService.me(
                 SecurityUtils.currentUserId()
         );
+    }
+
+    /**
+     * Revoke only the current bearer-token session.
+     */
+    @PostMapping("/logout")
+    public void logout(HttpServletRequest request) {
+        String header = request.getHeader("Authorization");
+        if (header != null && header.startsWith("Bearer ")) {
+            authService.logout(header.substring(7).trim());
+        }
+    }
+
+    /**
+     * Revoke every active session belonging to the current user.
+     */
+    @PostMapping("/logout-all")
+    public void logoutAll() {
+        authService.logoutAll(SecurityUtils.currentUserId());
     }
 
     /**
@@ -114,9 +175,14 @@ public class AuthController {
             );
         }
 
-        user.setPasswordHash(
-                encoder.encode(request.newPassword())
-        );
+        if (encoder.matches(request.newPassword(), user.getPasswordHash())) {
+            throw new BadRequestException("New password must be different from the current password");
+        }
+        if (!isStrongPassword(request.newPassword())) {
+            throw new BadRequestException(
+                    "Password must contain uppercase, lowercase, number and special character");
+        }
+        user.setPasswordHash(encoder.encode(request.newPassword()));
         // Revoke all previously issued bearer tokens after credential change.
         sessions.deleteByUserId(user.getId());
 
@@ -126,6 +192,16 @@ public class AuthController {
                 user.getId(),
                 "SUCCESS"
         );
+    }
+
+    private static boolean isStrongPassword(String password) {
+        return password != null
+                && password.length() >= 12
+                && password.length() <= 100
+                && password.chars().anyMatch(Character::isUpperCase)
+                && password.chars().anyMatch(Character::isLowerCase)
+                && password.chars().anyMatch(Character::isDigit)
+                && password.chars().anyMatch(ch -> !Character.isLetterOrDigit(ch));
     }
 
     /**

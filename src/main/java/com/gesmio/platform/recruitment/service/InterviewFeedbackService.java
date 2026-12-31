@@ -37,15 +37,19 @@ public class InterviewFeedbackService {
         Set<String> allowed = Set.of("interviewId", "interviewerUserId", "recommendation");
         for (String key : safe.keySet()) if (!Set.of("page","size","sort").contains(key) && !allowed.contains(key)) throw bad("Filtering by '"+key+"' is not supported");
         pageable.getSort().forEach(order -> { if (!allowed.contains(order.getProperty())) throw bad("Sorting by '"+order.getProperty()+"' is not supported"); });
-        Specification<InterviewFeedback> spec=(root,query,cb)->{ List<Predicate> ps=new ArrayList<>(); safe.forEach((k,v)->{ if (Set.of("page","size","sort").contains(k)) return; if(v==null || v.isBlank()) throw bad("Filter '"+k+"' cannot be blank"); ps.add(cb.equal(root.get(k), filterValue(k,v))); }); return cb.and(ps.toArray(new Predicate[0])); };
+        Specification<InterviewFeedback> spec=(root,query,cb)->{ List<Predicate> ps=new ArrayList<>();
+            if (!SecurityUtils.isPrivileged()) ps.add(cb.equal(root.get("interviewerUserId"), SecurityUtils.currentUserId()));
+            safe.forEach((k,v)->{ if (Set.of("page","size","sort").contains(k)) return; if(v==null || v.isBlank()) throw bad("Filter '"+k+"' cannot be blank"); ps.add(cb.equal(root.get(k), filterValue(k,v))); }); return cb.and(ps.toArray(new Predicate[0])); };
         Page<InterviewFeedback> page=repository.findAll(spec,pageable); return PageResponse.of(page);
     }
     @Transactional(readOnly=true)
-    public InterviewFeedback get(UUID id) { if(id==null) throw bad("id is required"); return repository.findById(id).orElseThrow(()->new ResourceNotFoundException("InterviewFeedback not found: "+id)); }
+    public InterviewFeedback get(UUID id) { if(id==null) throw bad("id is required"); InterviewFeedback feedback=repository.findById(id).orElseThrow(()->new ResourceNotFoundException("InterviewFeedback not found: "+id)); assertCanManage(feedback); return feedback; }
     public InterviewFeedback create(InterviewFeedback entity) {
         if(entity==null) throw bad("Request body is required");
         requireExists(interviewRepository, entity.getInterviewId(), "Interview");
-        if (repository.existsByInterviewIdAndInterviewerUserId(entity.getInterviewId(), entity.getInterviewerUserId())) throw bad("Feedback already exists for this interviewer and interview");
+        UUID actor = SecurityUtils.currentUserId();
+        entity.setInterviewerUserId(actor);
+        if (repository.existsByInterviewIdAndInterviewerUserId(entity.getInterviewId(), actor)) throw bad("Feedback already exists for this interviewer and interview");
         entity.setFeedback(clean(entity.getFeedback())); entity.setRecommendation(clean(entity.getRecommendation()));
         InterviewFeedback saved=repository.save(entity); auditService.record("CREATE","InterviewFeedback",saved.getId(),"SUCCESS"); return saved;
     }
@@ -57,6 +61,11 @@ public class InterviewFeedbackService {
         InterviewFeedback saved=repository.save(existing); auditService.record("UPDATE","InterviewFeedback",id,"SUCCESS"); return saved;
     }
     public void delete(UUID id) { InterviewFeedback existing=get(id);  repository.delete(existing); repository.flush(); auditService.record("DELETE","InterviewFeedback",id,"SUCCESS"); }
+    private static void assertCanManage(InterviewFeedback feedback) {
+        if (!SecurityUtils.isPrivileged() && !SecurityUtils.currentUserId().equals(feedback.getInterviewerUserId())) {
+            throw new org.springframework.security.access.AccessDeniedException("You can access only your own interview feedback");
+        }
+    }
     private static BadRequestException bad(String message) { return new BadRequestException(message); }
     private static String required(String value,String field) { if(value==null || value.trim().isEmpty()) throw bad(field+" is required"); return value.trim(); }
     private static String clean(String value) { return value==null?null:value.trim(); }

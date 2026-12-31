@@ -4,6 +4,9 @@ import com.gesmio.platform.common.dto.PageResponse;
 import com.gesmio.platform.common.exception.BadRequestException;
 import com.gesmio.platform.common.exception.ResourceNotFoundException;
 import com.gesmio.platform.common.security.QueryRequestGuard;
+import com.gesmio.platform.common.security.SecurityUtils;
+import com.gesmio.platform.employees.entity.Employee;
+import com.gesmio.platform.employees.repository.EmployeeRepository;
 import com.gesmio.platform.leave.entity.LeaveRequest;
 import com.gesmio.platform.leave.repository.LeaveRequestRepository;
 import jakarta.persistence.criteria.Path;
@@ -33,17 +36,28 @@ public class LeaveRequestService {
     );
 
     private final LeaveRequestRepository repository;
+    private final EmployeeRepository employees;
 
-    public LeaveRequestService(LeaveRequestRepository repository) {
+    public LeaveRequestService(LeaveRequestRepository repository, EmployeeRepository employees) {
         this.repository = repository;
+        this.employees = employees;
     }
 
     public PageResponse<LeaveRequest> list(Map<String, String> filters, Pageable pageable) {
         if (filters == null || pageable == null) throw new BadRequestException("Filters and pagination are required");
         QueryRequestGuard.validate(LeaveRequest.class, filters, pageable);
+        Map<String, String> safeFilters = new java.util.HashMap<>(filters);
+        if (!canReadAll()) {
+            UUID ownEmployeeId = currentEmployeeId();
+            String requestedEmployee = safeFilters.get("employeeId");
+            if (requestedEmployee != null && !ownEmployeeId.equals(convert(UUID.class, "employeeId", requestedEmployee))) {
+                throw new ResourceNotFoundException("Leave request not found");
+            }
+            safeFilters.put("employeeId", ownEmployeeId.toString());
+        }
         Specification<LeaveRequest> specification = (root, query, cb) -> {
             var predicates = new ArrayList<Predicate>();
-            for (Map.Entry<String, String> entry : filters.entrySet()) {
+            for (Map.Entry<String, String> entry : safeFilters.entrySet()) {
                 String field = entry.getKey();
                 if (RESERVED_PARAMS.contains(field)) continue;
                 if (!ALLOWED_FILTERS.contains(field)) throw new BadRequestException("Filtering by '" + field + "' is not allowed");
@@ -65,7 +79,22 @@ public class LeaveRequestService {
 
     public LeaveRequest get(UUID id) {
         if (id == null) throw new BadRequestException("ID is required");
-        return repository.findById(id).orElseThrow(() -> new ResourceNotFoundException("leave_requests not found: " + id));
+        LeaveRequest request = repository.findById(id)
+                .orElseThrow(() -> new ResourceNotFoundException("Leave request not found"));
+        if (!canReadAll() && !request.getEmployeeId().equals(currentEmployeeId())) {
+            throw new ResourceNotFoundException("Leave request not found");
+        }
+        return request;
+    }
+
+    private boolean canReadAll() {
+        return SecurityUtils.isPrivileged() || SecurityUtils.hasAuthority("PERM_LEAVE_READ");
+    }
+
+    private UUID currentEmployeeId() {
+        Employee employee = employees.findByUserId(SecurityUtils.currentUserId())
+                .orElseThrow(() -> new ResourceNotFoundException("Employee profile not found"));
+        return employee.getId();
     }
 
     private static Object convert(Class<?> target, String field, String raw) {

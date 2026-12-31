@@ -82,6 +82,16 @@ public class ProductService {
         validateLength(status, "Product status");
         if (repository.existsByCodeIgnoreCase(code)) throw new ConflictException("Product code already exists: " + code);
         validateOwner(request.getOwnerEmployeeId());
+        if (!SecurityUtils.isPrivileged() && request.getOwnerEmployeeId() != null) {
+            UUID currentEmployeeId = employees.findByUserId(SecurityUtils.currentUserId())
+                    .map(com.gesmio.platform.employees.entity.Employee::getId)
+                    .orElseThrow(() -> new org.springframework.security.access.AccessDeniedException(
+                            "An employee profile is required to create products"));
+            if (!currentEmployeeId.equals(request.getOwnerEmployeeId())) {
+                throw new org.springframework.security.access.AccessDeniedException(
+                        "You cannot assign product ownership to another employee");
+            }
+        }
 
         Product entity = new Product();
         entity.setCode(code);
@@ -102,6 +112,7 @@ public class ProductService {
     public Product update(UUID id, Product patch) {
         if (patch == null) throw new BadRequestException("Product body is required");
         Product existing = get(id);
+        enforceProductManageAccess(existing);
         boolean changed = false;
         if (patch.getCode() != null) {
             String code = normalize(patch.getCode(), "Product code");
@@ -129,6 +140,16 @@ public class ProductService {
         }
         if (patch.getOwnerEmployeeId() != null) {
             validateOwner(patch.getOwnerEmployeeId());
+            if (!SecurityUtils.isPrivileged()) {
+                UUID currentEmployeeId = employees.findByUserId(SecurityUtils.currentUserId())
+                        .map(com.gesmio.platform.employees.entity.Employee::getId)
+                        .orElseThrow(() -> new org.springframework.security.access.AccessDeniedException(
+                                "An employee profile is required to update product ownership"));
+                if (!currentEmployeeId.equals(patch.getOwnerEmployeeId())) {
+                    throw new org.springframework.security.access.AccessDeniedException(
+                            "You cannot assign product ownership to another employee");
+                }
+            }
             existing.setOwnerEmployeeId(patch.getOwnerEmployeeId());
             changed = true;
         }
@@ -144,6 +165,7 @@ public class ProductService {
 
     public void delete(UUID id) {
         Product existing = get(id);
+        enforceProductManageAccess(existing);
         if (productTeams.existsByProductId(id)) {
             throw new ConflictException("Product has team assignment history and cannot be deleted");
         }
@@ -153,6 +175,23 @@ public class ProductService {
             auditService.record("DELETE", "products", id, "SUCCESS");
         } catch (DataIntegrityViolationException ex) {
             throw new ConflictException("Product is referenced by product team records and cannot be deleted");
+        }
+    }
+
+    private void enforceProductManageAccess(Product product) {
+        if (SecurityUtils.isPrivileged()) return;
+        UUID userId = SecurityUtils.currentUserId();
+        var employee = employees.findByUserId(userId)
+                .orElseThrow(() -> new org.springframework.security.access.AccessDeniedException(
+                        "An employee profile is required to manage products"));
+        UUID employeeId = employee.getId();
+        boolean owner = employeeId.equals(product.getOwnerEmployeeId());
+        boolean creator = userId.equals(product.getCreatedBy());
+        boolean activeTeamMember = productTeams.existsByProductIdAndEmployeeIdAndLeftAtIsNull(
+                product.getId(), employeeId);
+        if (!owner && !creator && !activeTeamMember) {
+            throw new org.springframework.security.access.AccessDeniedException(
+                    "You are not authorized to modify this product");
         }
     }
 
