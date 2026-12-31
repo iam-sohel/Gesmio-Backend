@@ -6,6 +6,7 @@ import com.gesmio.platform.common.exception.BadRequestException;
 import com.gesmio.platform.common.security.SecurityUtils;
 import com.gesmio.platform.identity.entity.User;
 import com.gesmio.platform.identity.repository.UserRepository;
+import com.gesmio.platform.identity.repository.SessionRepository;
 
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.Email;
@@ -42,17 +43,20 @@ public class AuthController {
     private final UserRepository users;
     private final PasswordEncoder encoder;
     private final AuditService audit;
+    private final SessionRepository sessions;
 
     public AuthController(
             AuthService authService,
             UserRepository users,
             PasswordEncoder encoder,
-            AuditService audit
+            AuditService audit,
+            SessionRepository sessions
     ) {
         this.authService = authService;
         this.users = users;
         this.encoder = encoder;
         this.audit = audit;
+        this.sessions = sessions;
     }
 
     /**
@@ -102,6 +106,8 @@ public class AuthController {
         user.setPasswordHash(
                 encoder.encode(request.newPassword())
         );
+        // Revoke all previously issued bearer tokens after credential change.
+        sessions.deleteByUserId(user.getId());
 
         audit.record(
                 "CHANGE_PASSWORD",
