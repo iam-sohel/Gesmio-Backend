@@ -1,128 +1,42 @@
 package com.gesmio.platform.projects.service;
 
-
-import com.gesmio.platform.common.security.QueryRequestGuard;
 import com.gesmio.platform.audit.service.AuditService;
-import com.gesmio.platform.common.crud.PageResponse;
+import com.gesmio.platform.common.dto.PageResponse;
 import com.gesmio.platform.common.exception.BadRequestException;
 import com.gesmio.platform.common.exception.ResourceNotFoundException;
-import com.gesmio.platform.common.security.SecurityUtils;
-import com.gesmio.platform.common.security.EntityMutationGuard;
+import com.gesmio.platform.common.security.QueryRequestGuard;
+import com.gesmio.platform.employees.repository.EmployeeRepository;
 import com.gesmio.platform.projects.entity.ProjectMember;
 import com.gesmio.platform.projects.repository.ProjectMemberRepository;
-import jakarta.persistence.criteria.Path;
+import com.gesmio.platform.projects.repository.ProjectRepository;
 import jakarta.persistence.criteria.Predicate;
-import java.beans.PropertyDescriptor;
-import java.math.BigDecimal;
 import java.time.Instant;
-import java.time.LocalDate;
 import java.util.ArrayList;
-import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
-import org.springframework.beans.BeanWrapper;
-import org.springframework.beans.BeanWrapperImpl;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.domain.Specification;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
-/** Entity-specific CRUD implementation for ProjectMember. */
 @Service
 @Transactional
 public class ProjectMemberService {
-
-    private static final Set<String> RESERVED_PARAMS = Set.of("page", "size", "sort");
-    // Server-managed and credential/security fields are never client-updateable through generic entity binding.
-    private static final Set<String> NEVER_COPIED = Set.of(
-            "class", "id", "createdAt", "createdBy", "updatedAt", "updatedBy",
-            "passwordHash", "tokenHash", "secret", "secretKey", "recoveryCodes",
-            "mfaSecret", "resetToken", "verifiedAt", "approvedBy", "approvedAt",
-            "uploadedBy", "grantedBy", "revokedAt"
-    );
-    private static final List<String> AUTO_USER_PROPS = List.of(
-            "createdBy", "uploadedBy", "assignedBy", "grantedBy", "requestedBy", "authorUserId", "updatedBy"
-    );
-
-    private final ProjectMemberRepository repository;
-    private final AuditService auditService;
-
-    public ProjectMemberService(ProjectMemberRepository repository, AuditService auditService) {
-        this.repository = repository;
-        this.auditService = auditService;
-    }
-
-    @Transactional(readOnly = true)
-    public PageResponse<ProjectMember> list(Map<String, String> filters, Pageable pageable) {
-        QueryRequestGuard.validate(ProjectMember.class, filters, pageable);
-        Specification<ProjectMember> spec = (root, query, cb) -> {
-            List<Predicate> predicates = new ArrayList<>();
-            for (Map.Entry<String, String> entry : filters.entrySet()) {
-                if (RESERVED_PARAMS.contains(entry.getKey())) continue;
-                Path<Object> path;
-                try { path = root.get(entry.getKey()); }
-                catch (IllegalArgumentException ex) { throw new BadRequestException("Unknown filter field: " + entry.getKey()); }
-                predicates.add(cb.equal(path, convert(path.getJavaType(), entry.getKey(), entry.getValue())));
-            }
-            return cb.and(predicates.toArray(new Predicate[0]));
-        };
-        Page<ProjectMember> page = repository.findAll(spec, pageable);
-        return PageResponse.of(page);
-    }
-
-    @Transactional(readOnly = true)
-    public ProjectMember get(UUID id) {
-        return repository.findById(id).orElseThrow(() -> new ResourceNotFoundException("project_members not found: " + id));
-    }
-
-    public ProjectMember create(ProjectMember entity) {
-        UUID actor = SecurityUtils.currentUserIdOrNull();
-        EntityMutationGuard.prepareForCreate(entity, actor);
-        ProjectMember saved = repository.save(entity);
-        auditService.record("CREATE", "project_members", entityId(saved), "SUCCESS");
-        return saved;
-    }
-
-    public ProjectMember update(UUID id, ProjectMember patch) {
-        ProjectMember existing = get(id);
-        UUID actor = SecurityUtils.currentUserIdOrNull();
-        EntityMutationGuard.copyMutableNonNullProperties(patch, existing, actor);
-        ProjectMember saved = repository.save(existing);
-        auditService.record("UPDATE", "project_members", id, "SUCCESS");
-        return saved;
-    }
-
-    public void delete(UUID id) {
-        ProjectMember existing = get(id);
-        repository.delete(existing);
-        repository.flush();
-        auditService.record("DELETE", "project_members", id, "SUCCESS");
-    }
-
-    private UUID entityId(ProjectMember entity) {
-        Object id = new BeanWrapperImpl(entity).getPropertyValue("id");
-        return (UUID) id;
-    }
-
-    private static Object convert(Class<?> target, String field, String raw) {
-        try {
-            if (target == String.class) return raw;
-            if (target == UUID.class) return UUID.fromString(raw);
-            if (target == Boolean.class || target == boolean.class) {
-                if (!"true".equalsIgnoreCase(raw) && !"false".equalsIgnoreCase(raw))
-                    throw new IllegalArgumentException("Expected true or false");
-                return Boolean.valueOf(raw);
-            }
-            if (target == Integer.class || target == int.class) return Integer.valueOf(raw);
-            if (target == Long.class || target == long.class) return Long.valueOf(raw);
-            if (target == BigDecimal.class) return new BigDecimal(raw);
-            if (target == LocalDate.class) return LocalDate.parse(raw);
-            if (target == Instant.class) return Instant.parse(raw);
-        } catch (RuntimeException ex) {
-            throw new BadRequestException("Invalid value for filter '" + field + "': " + raw);
-        }
-        throw new BadRequestException("Filtering by '" + field + "' is not supported");
-    }
+    private static final Set<String> FILTERS=Set.of("projectId","employeeId","memberRole","leftAt");
+    private static final Set<String> RESERVED=Set.of("page","size","sort");
+    private final ProjectMemberRepository repository;private final ProjectRepository projectRepository;private final EmployeeRepository employeeRepository;private final AuditService auditService;
+    public ProjectMemberService(ProjectMemberRepository repository,ProjectRepository projectRepository,EmployeeRepository employeeRepository,AuditService auditService){this.repository=repository;this.projectRepository=projectRepository;this.employeeRepository=employeeRepository;this.auditService=auditService;}
+    @Transactional(readOnly=true)
+    public PageResponse<ProjectMember> list(Map<String,String> filters,Pageable pageable){Map<String,String> safe=filters==null?Map.of():filters;QueryRequestGuard.validate(ProjectMember.class,safe,pageable);for(String k:safe.keySet())if(!RESERVED.contains(k)&&!FILTERS.contains(k))throw new BadRequestException("Filtering by '"+k+"' is not supported");
+        Specification<ProjectMember> spec=(root,q,cb)->{var ps=new ArrayList<Predicate>();safe.forEach((k,v)->{if(RESERVED.contains(k))return;if(v==null||v.isBlank())throw new BadRequestException("Filter '"+k+"' cannot be empty");try{switch(k){case "projectId","employeeId"->ps.add(cb.equal(root.get(k),UUID.fromString(v.trim())));case "memberRole"->ps.add(cb.equal(cb.lower(root.get("memberRole")),v.trim().toLowerCase(Locale.ROOT)));case "leftAt"->ps.add(cb.equal(root.get("leftAt"),Instant.parse(v.trim())));default->throw new BadRequestException("Unsupported filter: "+k);}}catch(java.time.format.DateTimeParseException ex){throw new BadRequestException("leftAt must be an ISO-8601 instant");}catch(IllegalArgumentException ex){throw new BadRequestException("UUID filter is invalid");}});return cb.and(ps.toArray(new Predicate[0]));};
+        Page<ProjectMember> page=repository.findAll(spec,pageable);return PageResponse.of(page);}
+    @Transactional(readOnly=true)public ProjectMember get(UUID id){if(id==null)throw new BadRequestException("Project member ID is required");return repository.findById(id).orElseThrow(()->new ResourceNotFoundException("Project member not found: "+id));}
+    public ProjectMember create(ProjectMember request){if(request==null)throw new BadRequestException("Project member request is required");validateRefs(request.getProjectId(),request.getEmployeeId());if(repository.existsByProjectIdAndEmployeeIdAndLeftAtIsNull(request.getProjectId(),request.getEmployeeId()))throw new BadRequestException("Employee is already an active member of this project");ProjectMember e=new ProjectMember();e.setProjectId(request.getProjectId());e.setEmployeeId(request.getEmployeeId());e.setMemberRole(normalizeRole(request.getMemberRole()));ProjectMember saved=repository.save(e);auditService.record("CREATE","project_members",saved.getId(),"SUCCESS");return saved;}
+    public ProjectMember update(UUID id,ProjectMember patch){if(patch==null)throw new BadRequestException("Project member update is required");ProjectMember e=get(id);UUID projectId=patch.getProjectId()==null?e.getProjectId():patch.getProjectId();UUID employeeId=patch.getEmployeeId()==null?e.getEmployeeId():patch.getEmployeeId();validateRefs(projectId,employeeId);if(patch.getLeftAt()!=null&&patch.getLeftAt().isBefore(e.getJoinedAt()))throw new BadRequestException("Left-at time cannot be before joined-at time");boolean active=patch.getLeftAt()==null&&e.getLeftAt()==null;boolean changed=!projectId.equals(e.getProjectId())||!employeeId.equals(e.getEmployeeId());if(active&&changed&&repository.existsByProjectIdAndEmployeeIdAndLeftAtIsNullAndIdNot(projectId,employeeId,id))throw new BadRequestException("Employee is already an active member of this project");e.setProjectId(projectId);e.setEmployeeId(employeeId);if(patch.getMemberRole()!=null)e.setMemberRole(normalizeRole(patch.getMemberRole()));if(patch.getLeftAt()!=null)e.setLeftAt(patch.getLeftAt());ProjectMember saved=repository.save(e);auditService.record("UPDATE","project_members",id,"SUCCESS");return saved;}
+    public void delete(UUID id){ProjectMember e=get(id);if(e.getLeftAt()==null)e.setLeftAt(Instant.now());else throw new BadRequestException("Project membership has already ended");ProjectMember saved=repository.save(e);auditService.record("REMOVE_MEMBER","project_members",saved.getId(),"SUCCESS");}
+    private void validateRefs(UUID projectId,UUID employeeId){if(projectId==null||!projectRepository.existsById(projectId))throw new BadRequestException("A valid project ID is required");if(employeeId==null||!employeeRepository.existsById(employeeId))throw new BadRequestException("A valid employee ID is required");}
+    private String normalizeRole(String role){if(role==null)return null;String v=role.trim();if(v.isEmpty())return null;if(v.length()>255)throw new BadRequestException("Member role must not exceed 255 characters");return v;}
 }

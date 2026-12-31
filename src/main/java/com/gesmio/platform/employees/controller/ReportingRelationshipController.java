@@ -1,6 +1,6 @@
 package com.gesmio.platform.employees.controller;
 
-import com.gesmio.platform.common.crud.PageResponse;
+import com.gesmio.platform.common.dto.PageResponse;
 import com.gesmio.platform.employees.service.ReportingRelationshipService;
 import com.gesmio.platform.employees.entity.ReportingRelationship;
 import jakarta.validation.Valid;

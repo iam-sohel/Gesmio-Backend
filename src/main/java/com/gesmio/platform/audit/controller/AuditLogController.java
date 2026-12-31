@@ -1,6 +1,6 @@
 package com.gesmio.platform.audit.controller;
 
-import com.gesmio.platform.common.crud.PageResponse;
+import com.gesmio.platform.common.dto.PageResponse;
 import com.gesmio.platform.audit.service.AuditLogService;
 import com.gesmio.platform.audit.entity.AuditLog;
 import jakarta.validation.Valid;

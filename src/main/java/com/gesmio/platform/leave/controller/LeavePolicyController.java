@@ -1,8 +1,9 @@
 package com.gesmio.platform.leave.controller;
 
-import com.gesmio.platform.common.crud.PageResponse;
+import com.gesmio.platform.common.dto.PageResponse;
 import com.gesmio.platform.leave.service.LeavePolicyService;
 import com.gesmio.platform.leave.entity.LeavePolicy;
+import com.gesmio.platform.leave.dto.LeaveDtos.LeavePolicyRequest;
 import jakarta.validation.Valid;
 import java.util.Map;
 import java.util.UUID;
@@ -37,12 +38,12 @@ public class LeavePolicyController {
 
     @PostMapping
     @ResponseStatus(HttpStatus.CREATED)
-    public LeavePolicy create(@Valid @RequestBody LeavePolicy body) { return service.create(body); }
+    public LeavePolicy create(@Valid @RequestBody LeavePolicyRequest body) { return service.create(body); }
 
     @PutMapping("/{id}")
-    public LeavePolicy update(@PathVariable UUID id, @Valid @RequestBody LeavePolicy body) { return service.update(id, body); }
+    public LeavePolicy update(@PathVariable UUID id, @Valid @RequestBody LeavePolicyRequest body) { return service.update(id, body); }
 
     @DeleteMapping("/{id}")
     @ResponseStatus(HttpStatus.NO_CONTENT)
-    public void delete(@PathVariable UUID id) { service.delete(id); }
+    public void delete(@PathVariable UUID id) { service.deactivate(id); }
 }

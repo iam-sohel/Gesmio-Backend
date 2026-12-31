@@ -1,128 +1,328 @@
 package com.gesmio.platform.tasks.service;
 
-
-import com.gesmio.platform.common.security.QueryRequestGuard;
 import com.gesmio.platform.audit.service.AuditService;
-import com.gesmio.platform.common.crud.PageResponse;
+import com.gesmio.platform.common.dto.PageResponse;
 import com.gesmio.platform.common.exception.BadRequestException;
+import com.gesmio.platform.common.exception.ConflictException;
 import com.gesmio.platform.common.exception.ResourceNotFoundException;
+import com.gesmio.platform.common.security.QueryRequestGuard;
 import com.gesmio.platform.common.security.SecurityUtils;
-import com.gesmio.platform.common.security.EntityMutationGuard;
+import com.gesmio.platform.projects.entity.Milestone;
+import com.gesmio.platform.projects.repository.MilestoneRepository;
+import com.gesmio.platform.projects.repository.ProjectMemberRepository;
+import com.gesmio.platform.projects.repository.ProjectRepository;
 import com.gesmio.platform.tasks.entity.Task;
+import com.gesmio.platform.tasks.repository.TaskAssignmentRepository;
 import com.gesmio.platform.tasks.repository.TaskRepository;
-import jakarta.persistence.criteria.Path;
 import jakarta.persistence.criteria.Predicate;
-import java.beans.PropertyDescriptor;
-import java.math.BigDecimal;
-import java.time.Instant;
 import java.time.LocalDate;
 import java.util.ArrayList;
-import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
-import org.springframework.beans.BeanWrapper;
-import org.springframework.beans.BeanWrapperImpl;
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.domain.Specification;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
-/** Entity-specific CRUD implementation for Task. */
 @Service
 @Transactional
 public class TaskService {
 
     private static final Set<String> RESERVED_PARAMS = Set.of("page", "size", "sort");
-    // Server-managed and credential/security fields are never client-updateable through generic entity binding.
-    private static final Set<String> NEVER_COPIED = Set.of(
-            "class", "id", "createdAt", "createdBy", "updatedAt", "updatedBy",
-            "passwordHash", "tokenHash", "secret", "secretKey", "recoveryCodes",
-            "mfaSecret", "resetToken", "verifiedAt", "approvedBy", "approvedAt",
-            "uploadedBy", "grantedBy", "revokedAt"
+    private static final Set<String> ALLOWED_FILTERS = Set.of(
+            "id", "projectId", "milestoneId", "title", "status",
+            "priority", "startDate", "dueDate", "createdBy"
     );
-    private static final List<String> AUTO_USER_PROPS = List.of(
-            "createdBy", "uploadedBy", "assignedBy", "grantedBy", "requestedBy", "authorUserId", "updatedBy"
-    );
+    private static final Set<String> VALID_STATUSES =
+            Set.of("TODO", "IN_PROGRESS", "BLOCKED", "IN_REVIEW", "DONE");
+    private static final Set<String> VALID_PRIORITIES =
+            Set.of("LOW", "MEDIUM", "HIGH", "URGENT");
 
     private final TaskRepository repository;
+    private final TaskAssignmentRepository assignments;
+    private final ProjectRepository projects;
+    private final MilestoneRepository milestones;
+    private final ProjectMemberRepository projectMembers;
     private final AuditService auditService;
 
-    public TaskService(TaskRepository repository, AuditService auditService) {
+    public TaskService(
+            TaskRepository repository,
+            TaskAssignmentRepository assignments,
+            ProjectRepository projects,
+            MilestoneRepository milestones,
+            ProjectMemberRepository projectMembers,
+            AuditService auditService) {
         this.repository = repository;
+        this.assignments = assignments;
+        this.projects = projects;
+        this.milestones = milestones;
+        this.projectMembers = projectMembers;
         this.auditService = auditService;
     }
 
     @Transactional(readOnly = true)
     public PageResponse<Task> list(Map<String, String> filters, Pageable pageable) {
+        if (filters == null || pageable == null) {
+            throw new BadRequestException("Filters and pagination are required");
+        }
         QueryRequestGuard.validate(Task.class, filters, pageable);
+
         Specification<Task> spec = (root, query, cb) -> {
-            List<Predicate> predicates = new ArrayList<>();
+            var predicates = new ArrayList<Predicate>();
             for (Map.Entry<String, String> entry : filters.entrySet()) {
-                if (RESERVED_PARAMS.contains(entry.getKey())) continue;
-                Path<Object> path;
-                try { path = root.get(entry.getKey()); }
-                catch (IllegalArgumentException ex) { throw new BadRequestException("Unknown filter field: " + entry.getKey()); }
-                predicates.add(cb.equal(path, convert(path.getJavaType(), entry.getKey(), entry.getValue())));
+                String field = entry.getKey();
+                if (RESERVED_PARAMS.contains(field)) {
+                    continue;
+                }
+                if (!ALLOWED_FILTERS.contains(field)) {
+                    throw new BadRequestException("Filtering by '" + field + "' is not allowed");
+                }
+                String raw = entry.getValue();
+                if (raw == null || raw.isBlank()) {
+                    throw new BadRequestException("Filter value cannot be empty: " + field);
+                }
+                Object value = convertFilter(field, raw);
+                predicates.add(cb.equal(root.get(field), value));
             }
             return cb.and(predicates.toArray(new Predicate[0]));
         };
+
         Page<Task> page = repository.findAll(spec, pageable);
         return PageResponse.of(page);
     }
 
     @Transactional(readOnly = true)
     public Task get(UUID id) {
-        return repository.findById(id).orElseThrow(() -> new ResourceNotFoundException("tasks not found: " + id));
+        if (id == null) {
+            throw new BadRequestException("Task ID is required");
+        }
+        return repository.findById(id)
+                .orElseThrow(() -> new ResourceNotFoundException("Task not found: " + id));
     }
 
-    public Task create(Task entity) {
-        UUID actor = SecurityUtils.currentUserIdOrNull();
-        EntityMutationGuard.prepareForCreate(entity, actor);
-        Task saved = repository.save(entity);
-        auditService.record("CREATE", "tasks", entityId(saved), "SUCCESS");
+    public Task create(Task request) {
+        if (request == null) {
+            throw new BadRequestException("Task request body is required");
+        }
+        normalizeAndValidate(request);
+        validateProjectAndMilestone(request.getProjectId(), request.getMilestoneId());
+
+        Task entity = new Task();
+        entity.setProjectId(request.getProjectId());
+        entity.setMilestoneId(request.getMilestoneId());
+        entity.setTitle(request.getTitle());
+        entity.setDescription(request.getDescription());
+        entity.setStatus(request.getStatus());
+        entity.setPriority(request.getPriority());
+        entity.setStartDate(request.getStartDate());
+        entity.setDueDate(request.getDueDate());
+        entity.setCreatedBy(SecurityUtils.currentUserIdOrNull());
+
+        Task saved = repository.saveAndFlush(entity);
+        auditService.record("CREATE", "tasks", saved.getId(), "SUCCESS");
         return saved;
     }
 
     public Task update(UUID id, Task patch) {
+        if (id == null) {
+            throw new BadRequestException("Task ID is required");
+        }
+        if (patch == null) {
+            throw new BadRequestException("Task request body is required");
+        }
+
         Task existing = get(id);
-        UUID actor = SecurityUtils.currentUserIdOrNull();
-        EntityMutationGuard.copyMutableNonNullProperties(patch, existing, actor);
-        Task saved = repository.save(existing);
+        boolean changed = false;
+
+        UUID projectId = patch.getProjectId() != null ? patch.getProjectId() : existing.getProjectId();
+        UUID milestoneId = patch.getMilestoneId() != null ? patch.getMilestoneId() : existing.getMilestoneId();
+        validateProjectAndMilestone(projectId, milestoneId);
+
+        if (!projectId.equals(existing.getProjectId())
+                && assignments.existsByTaskIdAndRevokedAtIsNull(id)) {
+            throw new ConflictException(
+                    "Cannot move a task to another project while active assignments exist");
+        }
+
+        if (patch.getProjectId() != null) {
+            existing.setProjectId(patch.getProjectId());
+            changed = true;
+        }
+        if (patch.getMilestoneId() != null) {
+            existing.setMilestoneId(patch.getMilestoneId());
+            changed = true;
+        }
+        if (patch.getTitle() != null) {
+            existing.setTitle(patch.getTitle());
+            changed = true;
+        }
+        if (patch.getDescription() != null) {
+            existing.setDescription(patch.getDescription());
+            changed = true;
+        }
+        if (patch.getStatus() != null) {
+            existing.setStatus(patch.getStatus());
+            changed = true;
+        }
+        if (patch.getPriority() != null) {
+            existing.setPriority(patch.getPriority());
+            changed = true;
+        }
+        if (patch.getStartDate() != null) {
+            existing.setStartDate(patch.getStartDate());
+            changed = true;
+        }
+        if (patch.getDueDate() != null) {
+            existing.setDueDate(patch.getDueDate());
+            changed = true;
+        }
+
+        if (!changed) {
+            throw new BadRequestException("At least one task field must be provided");
+        }
+        normalizeAndValidate(existing);
+
+        Task saved = repository.saveAndFlush(existing);
         auditService.record("UPDATE", "tasks", id, "SUCCESS");
         return saved;
     }
 
+    public Task updateAssignedTaskStatus(UUID taskId, UUID employeeId, String requestedStatus) {
+        if (taskId == null || employeeId == null) {
+            throw new BadRequestException("Task ID and employee ID are required");
+        }
+        String next = normalizeStatus(requestedStatus);
+
+        if (!assignments.existsByTaskIdAndEmployeeIdAndRevokedAtIsNull(taskId, employeeId)) {
+            throw new ResourceNotFoundException("Task not found or not assigned to you");
+        }
+
+        Task task = repository.findForUpdate(taskId)
+                .orElseThrow(() -> new ResourceNotFoundException("Task not found"));
+
+        String current = task.getStatus();
+        if (!isAllowedTransition(current, next)) {
+            throw new ConflictException(
+                    "Task status cannot transition from " + current + " to " + next);
+        }
+
+        task.setStatus(next);
+        auditService.record("TASK_STATUS", "tasks", taskId, "SUCCESS");
+        return task;
+    }
+
     public void delete(UUID id) {
         Task existing = get(id);
-        repository.delete(existing);
-        repository.flush();
+        if (assignments.existsByTaskIdAndRevokedAtIsNull(id)) {
+            throw new ConflictException(
+                    "Task has active assignments. Revoke assignments before deleting the task");
+        }
+        try {
+            repository.delete(existing);
+            repository.flush();
+        } catch (DataIntegrityViolationException ex) {
+            throw new ConflictException("Task is referenced by other records and cannot be deleted");
+        }
         auditService.record("DELETE", "tasks", id, "SUCCESS");
     }
 
-    private UUID entityId(Task entity) {
-        Object id = new BeanWrapperImpl(entity).getPropertyValue("id");
-        return (UUID) id;
+    private void validateProjectAndMilestone(UUID projectId, UUID milestoneId) {
+        if (projectId == null) {
+            throw new BadRequestException("Project ID is required");
+        }
+        if (!projects.existsById(projectId)) {
+            throw new ResourceNotFoundException("Project not found: " + projectId);
+        }
+        if (milestoneId != null) {
+            Milestone milestone = milestones.findById(milestoneId)
+                    .orElseThrow(() -> new ResourceNotFoundException(
+                            "Milestone not found: " + milestoneId));
+            if (!projectId.equals(milestone.getProjectId())) {
+                throw new BadRequestException(
+                        "Milestone does not belong to the selected project");
+            }
+        }
     }
 
-    private static Object convert(Class<?> target, String field, String raw) {
-        try {
-            if (target == String.class) return raw;
-            if (target == UUID.class) return UUID.fromString(raw);
-            if (target == Boolean.class || target == boolean.class) {
-                if (!"true".equalsIgnoreCase(raw) && !"false".equalsIgnoreCase(raw))
-                    throw new IllegalArgumentException("Expected true or false");
-                return Boolean.valueOf(raw);
+    private void normalizeAndValidate(Task task) {
+        if (task.getTitle() == null || task.getTitle().isBlank()) {
+            throw new BadRequestException("Task title is required");
+        }
+        String title = task.getTitle().trim();
+        if (title.length() > 255) {
+            throw new BadRequestException("Task title must not exceed 255 characters");
+        }
+        task.setTitle(title);
+
+        if (task.getDescription() != null) {
+            String description = task.getDescription().trim();
+            if (description.length() > 5000) {
+                throw new BadRequestException("Task description must not exceed 5000 characters");
             }
-            if (target == Integer.class || target == int.class) return Integer.valueOf(raw);
-            if (target == Long.class || target == long.class) return Long.valueOf(raw);
-            if (target == BigDecimal.class) return new BigDecimal(raw);
-            if (target == LocalDate.class) return LocalDate.parse(raw);
-            if (target == Instant.class) return Instant.parse(raw);
+            task.setDescription(description.isEmpty() ? null : description);
+        }
+
+        task.setStatus(normalizeStatus(task.getStatus()));
+        task.setPriority(normalizePriority(task.getPriority()));
+
+        if (task.getStartDate() != null && task.getDueDate() != null
+                && task.getDueDate().isBefore(task.getStartDate())) {
+            throw new BadRequestException("Task due date cannot be before start date");
+        }
+    }
+
+    private static String normalizeStatus(String value) {
+        if (value == null || value.isBlank()) {
+            throw new BadRequestException("Task status is required");
+        }
+        String normalized = value.trim().toUpperCase(Locale.ROOT);
+        if (!VALID_STATUSES.contains(normalized)) {
+            throw new BadRequestException("Invalid task status: " + value);
+        }
+        return normalized;
+    }
+
+    private static String normalizePriority(String value) {
+        if (value == null || value.isBlank()) {
+            throw new BadRequestException("Task priority is required");
+        }
+        String normalized = value.trim().toUpperCase(Locale.ROOT);
+        if (!VALID_PRIORITIES.contains(normalized)) {
+            throw new BadRequestException("Invalid task priority: " + value);
+        }
+        return normalized;
+    }
+
+    private static boolean isAllowedTransition(String currentValue, String next) {
+        String current = currentValue == null
+                ? "TODO" : currentValue.trim().toUpperCase(Locale.ROOT);
+        if (current.equals(next)) {
+            return true;
+        }
+        return switch (current) {
+            case "TODO" -> Set.of("IN_PROGRESS", "BLOCKED").contains(next);
+            case "IN_PROGRESS" -> Set.of("TODO", "BLOCKED", "IN_REVIEW", "DONE").contains(next);
+            case "BLOCKED" -> Set.of("TODO", "IN_PROGRESS").contains(next);
+            case "IN_REVIEW" -> Set.of("IN_PROGRESS", "DONE").contains(next);
+            case "DONE" -> Set.of("IN_PROGRESS").contains(next);
+            default -> false;
+        };
+    }
+
+    private static Object convertFilter(String field, String raw) {
+        try {
+            return switch (field) {
+                case "id", "projectId", "milestoneId", "createdBy" -> UUID.fromString(raw.trim());
+                case "startDate", "dueDate" -> LocalDate.parse(raw.trim());
+                case "title", "status", "priority" -> raw.trim();
+                default -> throw new IllegalArgumentException("Unsupported filter");
+            };
         } catch (RuntimeException ex) {
             throw new BadRequestException("Invalid value for filter '" + field + "': " + raw);
         }
-        throw new BadRequestException("Filtering by '" + field + "' is not supported");
     }
 }

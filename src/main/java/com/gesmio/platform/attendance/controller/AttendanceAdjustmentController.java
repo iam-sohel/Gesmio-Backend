@@ -1,34 +1,41 @@
+
 package com.gesmio.platform.attendance.controller;
 
-import com.gesmio.platform.common.crud.PageResponse;
-import com.gesmio.platform.attendance.service.AttendanceAdjustmentService;
 import com.gesmio.platform.attendance.entity.AttendanceAdjustment;
-import jakarta.validation.Valid;
+import com.gesmio.platform.attendance.service.AttendanceAdjustmentService;
+import com.gesmio.platform.common.dto.PageResponse;
 import java.util.Map;
 import java.util.UUID;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.web.PageableDefault;
-import org.springframework.http.HttpStatus;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
-import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
-import org.springframework.web.bind.annotation.ResponseStatus;
 import org.springframework.web.bind.annotation.RestController;
 
 @RestController
 @RequestMapping("/api/v1/attendance/attendance-adjustments")
 public class AttendanceAdjustmentController {
+
     private final AttendanceAdjustmentService service;
-    public AttendanceAdjustmentController(AttendanceAdjustmentService service) { this.service = service; }
+
+    public AttendanceAdjustmentController(
+            AttendanceAdjustmentService service
+    ) {
+        this.service = service;
+    }
 
     @GetMapping
-    public PageResponse<AttendanceAdjustment> list(@RequestParam Map<String, String> params,
-            @PageableDefault(size = 20) Pageable pageable) {
+    public PageResponse<AttendanceAdjustment> list(
+            @RequestParam Map<String, String> params,
+            @PageableDefault(size = 20) Pageable pageable
+    ) {
         return service.list(params, pageable);
     }
 
     @GetMapping("/{id}")
-    public AttendanceAdjustment get(@PathVariable UUID id) { return service.get(id); }
+    public AttendanceAdjustment get(@PathVariable UUID id) {
+        return service.get(id);
+    }
 }

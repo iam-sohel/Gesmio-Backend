@@ -141,13 +141,21 @@ public class DataInitializer implements ApplicationRunner {
             }
         }
 
+        // Bootstrap credentials must be supplied together. Silently accepting only
+        // one value can hide a deployment configuration mistake.
+        boolean hasAdminEmail = adminEmail != null && !adminEmail.isBlank();
+        boolean hasAdminPassword = adminPassword != null && !adminPassword.isBlank();
+        if (hasAdminEmail != hasAdminPassword) {
+            throw new IllegalStateException(
+                    "Both app.bootstrap.admin-email and app.bootstrap.admin-password must be configured together");
+        }
+
         // Create initial admin account if credentials are configured.
-        if (!adminEmail.isBlank()
-                && !adminPassword.isBlank()
-                && !users.existsByEmailIgnoreCase(adminEmail)) {
+        String normalizedAdminEmail = hasAdminEmail ? adminEmail.trim().toLowerCase(java.util.Locale.ROOT) : "";
+        if (hasAdminEmail && !users.existsByEmailIgnoreCase(normalizedAdminEmail)) {
 
             User user = new User();
-            user.setEmail(adminEmail.trim());
+            user.setEmail(normalizedAdminEmail);
             user.setPasswordHash(encoder.encode(adminPassword));
             user.setStatus("ACTIVE");
 
@@ -160,7 +168,7 @@ public class DataInitializer implements ApplicationRunner {
 
             userRoles.save(userRole);
 
-            log.info("Bootstrap admin user created: {}", adminEmail);
+            log.info("Bootstrap admin user created");
         }
     }
 }

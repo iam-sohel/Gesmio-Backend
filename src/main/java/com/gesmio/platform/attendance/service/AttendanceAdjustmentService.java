@@ -1,128 +1,154 @@
+
 package com.gesmio.platform.attendance.service;
 
-
-import com.gesmio.platform.common.security.QueryRequestGuard;
-import com.gesmio.platform.audit.service.AuditService;
-import com.gesmio.platform.common.crud.PageResponse;
-import com.gesmio.platform.common.exception.BadRequestException;
-import com.gesmio.platform.common.exception.ResourceNotFoundException;
-import com.gesmio.platform.common.security.SecurityUtils;
-import com.gesmio.platform.common.security.EntityMutationGuard;
 import com.gesmio.platform.attendance.entity.AttendanceAdjustment;
 import com.gesmio.platform.attendance.repository.AttendanceAdjustmentRepository;
+import com.gesmio.platform.common.dto.PageResponse;
+import com.gesmio.platform.common.exception.BadRequestException;
+import com.gesmio.platform.common.exception.ResourceNotFoundException;
+import com.gesmio.platform.common.security.QueryRequestGuard;
 import jakarta.persistence.criteria.Path;
 import jakarta.persistence.criteria.Predicate;
-import java.beans.PropertyDescriptor;
-import java.math.BigDecimal;
 import java.time.Instant;
-import java.time.LocalDate;
 import java.util.ArrayList;
-import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
-import org.springframework.beans.BeanWrapper;
-import org.springframework.beans.BeanWrapperImpl;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.domain.Specification;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
-/** Entity-specific CRUD implementation for AttendanceAdjustment. */
 @Service
-@Transactional
+@Transactional(readOnly = true)
 public class AttendanceAdjustmentService {
 
-    private static final Set<String> RESERVED_PARAMS = Set.of("page", "size", "sort");
-    // Server-managed and credential/security fields are never client-updateable through generic entity binding.
-    private static final Set<String> NEVER_COPIED = Set.of(
-            "class", "id", "createdAt", "createdBy", "updatedAt", "updatedBy",
-            "passwordHash", "tokenHash", "secret", "secretKey", "recoveryCodes",
-            "mfaSecret", "resetToken", "verifiedAt", "approvedBy", "approvedAt",
-            "uploadedBy", "grantedBy", "revokedAt"
-    );
-    private static final List<String> AUTO_USER_PROPS = List.of(
-            "createdBy", "uploadedBy", "assignedBy", "grantedBy", "requestedBy", "authorUserId", "updatedBy"
+    private static final Set<String> RESERVED_PARAMS =
+            Set.of("page", "size", "sort");
+
+    private static final Set<String> ALLOWED_FILTERS = Set.of(
+            "attendanceRecordId",
+            "requestedBy",
+            "reviewedBy",
+            "status",
+            "reason",
+            "createdAt"
     );
 
     private final AttendanceAdjustmentRepository repository;
-    private final AuditService auditService;
 
-    public AttendanceAdjustmentService(AttendanceAdjustmentRepository repository, AuditService auditService) {
+    public AttendanceAdjustmentService(
+            AttendanceAdjustmentRepository repository
+    ) {
         this.repository = repository;
-        this.auditService = auditService;
     }
 
-    @Transactional(readOnly = true)
-    public PageResponse<AttendanceAdjustment> list(Map<String, String> filters, Pageable pageable) {
-        QueryRequestGuard.validate(AttendanceAdjustment.class, filters, pageable);
-        Specification<AttendanceAdjustment> spec = (root, query, cb) -> {
-            List<Predicate> predicates = new ArrayList<>();
+    public PageResponse<AttendanceAdjustment> list(
+            Map<String, String> filters,
+            Pageable pageable
+    ) {
+        if (filters == null || pageable == null) {
+            throw new BadRequestException(
+                    "Filters and pagination are required"
+            );
+        }
+
+        QueryRequestGuard.validate(
+                AttendanceAdjustment.class,
+                filters,
+                pageable
+        );
+
+        Specification<AttendanceAdjustment> specification =
+                (root, query, criteriaBuilder) -> {
+
+            var predicates = new ArrayList<Predicate>();
+
             for (Map.Entry<String, String> entry : filters.entrySet()) {
-                if (RESERVED_PARAMS.contains(entry.getKey())) continue;
-                Path<Object> path;
-                try { path = root.get(entry.getKey()); }
-                catch (IllegalArgumentException ex) { throw new BadRequestException("Unknown filter field: " + entry.getKey()); }
-                predicates.add(cb.equal(path, convert(path.getJavaType(), entry.getKey(), entry.getValue())));
+
+                String field = entry.getKey();
+                String value = entry.getValue();
+
+                if (RESERVED_PARAMS.contains(field)) {
+                    continue;
+                }
+
+                if (!ALLOWED_FILTERS.contains(field)) {
+                    throw new BadRequestException(
+                            "Filtering by '" + field + "' is not allowed"
+                    );
+                }
+
+                if (value == null || value.isBlank()) {
+                    throw new BadRequestException(
+                            "Filter value cannot be empty: " + field
+                    );
+                }
+
+                Path<?> path = root.get(field);
+
+                predicates.add(
+                        criteriaBuilder.equal(
+                                path,
+                                convert(path.getJavaType(), field, value)
+                        )
+                );
             }
-            return cb.and(predicates.toArray(new Predicate[0]));
+
+            return criteriaBuilder.and(
+                    predicates.toArray(new Predicate[0])
+            );
         };
-        Page<AttendanceAdjustment> page = repository.findAll(spec, pageable);
+
+        Page<AttendanceAdjustment> page =
+                repository.findAll(specification, pageable);
+
         return PageResponse.of(page);
     }
 
-    @Transactional(readOnly = true)
     public AttendanceAdjustment get(UUID id) {
-        return repository.findById(id).orElseThrow(() -> new ResourceNotFoundException("attendance_adjustments not found: " + id));
-    }
 
-    public AttendanceAdjustment create(AttendanceAdjustment entity) {
-        UUID actor = SecurityUtils.currentUserIdOrNull();
-        EntityMutationGuard.prepareForCreate(entity, actor);
-        AttendanceAdjustment saved = repository.save(entity);
-        auditService.record("CREATE", "attendance_adjustments", entityId(saved), "SUCCESS");
-        return saved;
-    }
-
-    public AttendanceAdjustment update(UUID id, AttendanceAdjustment patch) {
-        AttendanceAdjustment existing = get(id);
-        UUID actor = SecurityUtils.currentUserIdOrNull();
-        EntityMutationGuard.copyMutableNonNullProperties(patch, existing, actor);
-        AttendanceAdjustment saved = repository.save(existing);
-        auditService.record("UPDATE", "attendance_adjustments", id, "SUCCESS");
-        return saved;
-    }
-
-    public void delete(UUID id) {
-        AttendanceAdjustment existing = get(id);
-        repository.delete(existing);
-        repository.flush();
-        auditService.record("DELETE", "attendance_adjustments", id, "SUCCESS");
-    }
-
-    private UUID entityId(AttendanceAdjustment entity) {
-        Object id = new BeanWrapperImpl(entity).getPropertyValue("id");
-        return (UUID) id;
-    }
-
-    private static Object convert(Class<?> target, String field, String raw) {
-        try {
-            if (target == String.class) return raw;
-            if (target == UUID.class) return UUID.fromString(raw);
-            if (target == Boolean.class || target == boolean.class) {
-                if (!"true".equalsIgnoreCase(raw) && !"false".equalsIgnoreCase(raw))
-                    throw new IllegalArgumentException("Expected true or false");
-                return Boolean.valueOf(raw);
-            }
-            if (target == Integer.class || target == int.class) return Integer.valueOf(raw);
-            if (target == Long.class || target == long.class) return Long.valueOf(raw);
-            if (target == BigDecimal.class) return new BigDecimal(raw);
-            if (target == LocalDate.class) return LocalDate.parse(raw);
-            if (target == Instant.class) return Instant.parse(raw);
-        } catch (RuntimeException ex) {
-            throw new BadRequestException("Invalid value for filter '" + field + "': " + raw);
+        if (id == null) {
+            throw new BadRequestException(
+                    "Attendance adjustment ID is required"
+            );
         }
-        throw new BadRequestException("Filtering by '" + field + "' is not supported");
+
+        return repository.findById(id)
+                .orElseThrow(() ->
+                        new ResourceNotFoundException(
+                                "Attendance adjustment not found: " + id
+                        )
+                );
+    }
+
+    private static Object convert(
+            Class<?> target,
+            String field,
+            String raw
+    ) {
+        try {
+            if (target == String.class) {
+                return raw.trim();
+            }
+
+            if (target == UUID.class) {
+                return UUID.fromString(raw.trim());
+            }
+
+            if (target == Instant.class) {
+                return Instant.parse(raw.trim());
+            }
+
+        } catch (RuntimeException ex) {
+            throw new BadRequestException(
+                    "Invalid value for filter '" + field + "': " + raw
+            );
+        }
+
+        throw new BadRequestException(
+                "Filtering by '" + field + "' is not supported"
+        );
     }
 }

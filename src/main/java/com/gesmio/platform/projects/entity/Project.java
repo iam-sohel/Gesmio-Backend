@@ -1,7 +1,15 @@
+
 package com.gesmio.platform.projects.entity;
 
-import jakarta.persistence.*;
+import jakarta.persistence.Column;
+import jakarta.persistence.Entity;
+import jakarta.persistence.GeneratedValue;
+import jakarta.persistence.GenerationType;
+import jakarta.persistence.Id;
+import jakarta.persistence.Table;
 import jakarta.validation.constraints.NotBlank;
+import jakarta.validation.constraints.Pattern;
+import jakarta.validation.constraints.Size;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.util.UUID;
@@ -26,18 +34,29 @@ public class Project {
     @Column(name = "product_id")
     private UUID productId;
 
-    @NotBlank
+    @NotBlank(message = "Project code is required")
+    @Size(max = 255, message = "Project code must not exceed 255 characters")
+    @Pattern(
+            regexp = "^[A-Za-z0-9_-]+$",
+            message = "Project code can contain only letters, numbers, hyphens and underscores"
+    )
     @Column(name = "code", length = 255, unique = true)
     private String code;
 
-    @NotBlank
+    @NotBlank(message = "Project name is required")
+    @Size(max = 255, message = "Project name must not exceed 255 characters")
     @Column(name = "name", length = 255)
     private String name;
 
+    @Size(max = 5000, message = "Description must not exceed 5000 characters")
     @Column(name = "description")
     private String description;
 
-    @NotBlank
+    @NotBlank(message = "Project status is required")
+    @Pattern(
+            regexp = "^(PLANNED|IN_PROGRESS|ON_HOLD|COMPLETED|CANCELLED)$",
+            message = "Invalid project status"
+    )
     @Column(name = "status", length = 255)
     private String status = "PLANNED";
 

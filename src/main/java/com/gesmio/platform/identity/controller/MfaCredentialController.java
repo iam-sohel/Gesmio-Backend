@@ -1,6 +1,6 @@
 package com.gesmio.platform.identity.controller;
 
-import com.gesmio.platform.common.crud.PageResponse;
+import com.gesmio.platform.common.dto.PageResponse;
 import com.gesmio.platform.identity.service.MfaCredentialService;
 import com.gesmio.platform.identity.entity.MfaCredential;
 import jakarta.validation.Valid;

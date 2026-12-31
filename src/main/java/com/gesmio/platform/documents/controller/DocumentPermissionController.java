@@ -1,6 +1,6 @@
 package com.gesmio.platform.documents.controller;
 
-import com.gesmio.platform.common.crud.PageResponse;
+import com.gesmio.platform.common.dto.PageResponse;
 import com.gesmio.platform.documents.service.DocumentPermissionService;
 import com.gesmio.platform.documents.entity.DocumentPermission;
 import jakarta.validation.Valid;

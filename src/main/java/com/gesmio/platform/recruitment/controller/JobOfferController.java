@@ -1,6 +1,6 @@
 package com.gesmio.platform.recruitment.controller;
 
-import com.gesmio.platform.common.crud.PageResponse;
+import com.gesmio.platform.common.dto.PageResponse;
 import com.gesmio.platform.recruitment.service.JobOfferService;
 import com.gesmio.platform.recruitment.entity.JobOffer;
 import jakarta.validation.Valid;

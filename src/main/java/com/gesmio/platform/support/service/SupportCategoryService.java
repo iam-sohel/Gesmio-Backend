@@ -1,51 +1,29 @@
 package com.gesmio.platform.support.service;
 
-
-import com.gesmio.platform.common.security.QueryRequestGuard;
 import com.gesmio.platform.audit.service.AuditService;
-import com.gesmio.platform.common.crud.PageResponse;
+import com.gesmio.platform.common.dto.PageResponse;
 import com.gesmio.platform.common.exception.BadRequestException;
 import com.gesmio.platform.common.exception.ResourceNotFoundException;
-import com.gesmio.platform.common.security.SecurityUtils;
-import com.gesmio.platform.common.security.EntityMutationGuard;
+import com.gesmio.platform.common.security.QueryRequestGuard;
 import com.gesmio.platform.support.entity.SupportCategory;
 import com.gesmio.platform.support.repository.SupportCategoryRepository;
-import jakarta.persistence.criteria.Path;
 import jakarta.persistence.criteria.Predicate;
-import java.beans.PropertyDescriptor;
-import java.math.BigDecimal;
-import java.time.Instant;
-import java.time.LocalDate;
 import java.util.ArrayList;
-import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
-import org.springframework.beans.BeanWrapper;
-import org.springframework.beans.BeanWrapperImpl;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.domain.Specification;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
-/** Entity-specific CRUD implementation for SupportCategory. */
 @Service
 @Transactional
 public class SupportCategoryService {
-
-    private static final Set<String> RESERVED_PARAMS = Set.of("page", "size", "sort");
-    // Server-managed and credential/security fields are never client-updateable through generic entity binding.
-    private static final Set<String> NEVER_COPIED = Set.of(
-            "class", "id", "createdAt", "createdBy", "updatedAt", "updatedBy",
-            "passwordHash", "tokenHash", "secret", "secretKey", "recoveryCodes",
-            "mfaSecret", "resetToken", "verifiedAt", "approvedBy", "approvedAt",
-            "uploadedBy", "grantedBy", "revokedAt"
-    );
-    private static final List<String> AUTO_USER_PROPS = List.of(
-            "createdBy", "uploadedBy", "assignedBy", "grantedBy", "requestedBy", "authorUserId", "updatedBy"
-    );
-
+    private static final Set<String> FILTERS = Set.of("code", "name", "isActive");
+    private static final Set<String> RESERVED = Set.of("page", "size", "sort");
     private final SupportCategoryRepository repository;
     private final AuditService auditService;
 
@@ -56,16 +34,29 @@ public class SupportCategoryService {
 
     @Transactional(readOnly = true)
     public PageResponse<SupportCategory> list(Map<String, String> filters, Pageable pageable) {
-        QueryRequestGuard.validate(SupportCategory.class, filters, pageable);
+        Map<String, String> safe = filters == null ? Map.of() : filters;
+        QueryRequestGuard.validate(SupportCategory.class, safe, pageable);
+        for (String key : safe.keySet()) {
+            if (!RESERVED.contains(key) && !FILTERS.contains(key))
+                throw new BadRequestException("Filtering by '" + key + "' is not supported");
+        }
         Specification<SupportCategory> spec = (root, query, cb) -> {
-            List<Predicate> predicates = new ArrayList<>();
-            for (Map.Entry<String, String> entry : filters.entrySet()) {
-                if (RESERVED_PARAMS.contains(entry.getKey())) continue;
-                Path<Object> path;
-                try { path = root.get(entry.getKey()); }
-                catch (IllegalArgumentException ex) { throw new BadRequestException("Unknown filter field: " + entry.getKey()); }
-                predicates.add(cb.equal(path, convert(path.getJavaType(), entry.getKey(), entry.getValue())));
-            }
+            var predicates = new ArrayList<Predicate>();
+            safe.forEach((key, value) -> {
+                if (RESERVED.contains(key)) return;
+                if (value == null || value.isBlank())
+                    throw new BadRequestException("Filter '" + key + "' cannot be empty");
+                switch (key) {
+                    case "code" -> predicates.add(cb.equal(cb.upper(root.get("code")), value.trim().toUpperCase(Locale.ROOT)));
+                    case "name" -> predicates.add(cb.like(cb.lower(root.get("name")), "%" + value.trim().toLowerCase(Locale.ROOT) + "%"));
+                    case "isActive" -> {
+                        if (!"true".equalsIgnoreCase(value) && !"false".equalsIgnoreCase(value))
+                            throw new BadRequestException("isActive must be true or false");
+                        predicates.add(cb.equal(root.get("isActive"), Boolean.valueOf(value)));
+                    }
+                    default -> throw new BadRequestException("Unsupported filter: " + key);
+                }
+            });
             return cb.and(predicates.toArray(new Predicate[0]));
         };
         Page<SupportCategory> page = repository.findAll(spec, pageable);
@@ -74,55 +65,55 @@ public class SupportCategoryService {
 
     @Transactional(readOnly = true)
     public SupportCategory get(UUID id) {
-        return repository.findById(id).orElseThrow(() -> new ResourceNotFoundException("support_categories not found: " + id));
+        if (id == null) throw new BadRequestException("Support category ID is required");
+        return repository.findById(id).orElseThrow(() -> new ResourceNotFoundException("Support category not found: " + id));
     }
 
-    public SupportCategory create(SupportCategory entity) {
-        UUID actor = SecurityUtils.currentUserIdOrNull();
-        EntityMutationGuard.prepareForCreate(entity, actor);
+    public SupportCategory create(SupportCategory request) {
+        if (request == null) throw new BadRequestException("Support category is required");
+        String code = normalizeRequired(request.getCode(), "Category code");
+        String name = normalizeRequired(request.getName(), "Category name");
+        if (code.length() > 255 || name.length() > 255) throw new BadRequestException("Category code/name must not exceed 255 characters");
+        if (repository.existsByCodeIgnoreCase(code)) throw new BadRequestException("Category code already exists");
+        SupportCategory entity = new SupportCategory();
+        entity.setCode(code);
+        entity.setName(name);
+        entity.setIsActive(request.getIsActive() == null ? Boolean.TRUE : request.getIsActive());
         SupportCategory saved = repository.save(entity);
-        auditService.record("CREATE", "support_categories", entityId(saved), "SUCCESS");
+        auditService.record("CREATE", "support_categories", saved.getId(), "SUCCESS");
         return saved;
     }
 
     public SupportCategory update(UUID id, SupportCategory patch) {
-        SupportCategory existing = get(id);
-        UUID actor = SecurityUtils.currentUserIdOrNull();
-        EntityMutationGuard.copyMutableNonNullProperties(patch, existing, actor);
-        SupportCategory saved = repository.save(existing);
+        if (patch == null) throw new BadRequestException("Support category update is required");
+        SupportCategory entity = get(id);
+        if (patch.getCode() != null) {
+            String code = normalizeRequired(patch.getCode(), "Category code");
+            if (code.length() > 255) throw new BadRequestException("Category code must not exceed 255 characters");
+            if (!code.equalsIgnoreCase(entity.getCode()) && repository.existsByCodeIgnoreCaseAndIdNot(code, id))
+                throw new BadRequestException("Category code already exists");
+            entity.setCode(code);
+        }
+        if (patch.getName() != null) {
+            String name = normalizeRequired(patch.getName(), "Category name");
+            if (name.length() > 255) throw new BadRequestException("Category name must not exceed 255 characters");
+            entity.setName(name);
+        }
+        if (patch.getIsActive() != null) entity.setIsActive(patch.getIsActive());
+        SupportCategory saved = repository.save(entity);
         auditService.record("UPDATE", "support_categories", id, "SUCCESS");
         return saved;
     }
 
     public void delete(UUID id) {
-        SupportCategory existing = get(id);
-        repository.delete(existing);
+        SupportCategory entity = get(id);
+        repository.delete(entity);
         repository.flush();
         auditService.record("DELETE", "support_categories", id, "SUCCESS");
     }
 
-    private UUID entityId(SupportCategory entity) {
-        Object id = new BeanWrapperImpl(entity).getPropertyValue("id");
-        return (UUID) id;
-    }
-
-    private static Object convert(Class<?> target, String field, String raw) {
-        try {
-            if (target == String.class) return raw;
-            if (target == UUID.class) return UUID.fromString(raw);
-            if (target == Boolean.class || target == boolean.class) {
-                if (!"true".equalsIgnoreCase(raw) && !"false".equalsIgnoreCase(raw))
-                    throw new IllegalArgumentException("Expected true or false");
-                return Boolean.valueOf(raw);
-            }
-            if (target == Integer.class || target == int.class) return Integer.valueOf(raw);
-            if (target == Long.class || target == long.class) return Long.valueOf(raw);
-            if (target == BigDecimal.class) return new BigDecimal(raw);
-            if (target == LocalDate.class) return LocalDate.parse(raw);
-            if (target == Instant.class) return Instant.parse(raw);
-        } catch (RuntimeException ex) {
-            throw new BadRequestException("Invalid value for filter '" + field + "': " + raw);
-        }
-        throw new BadRequestException("Filtering by '" + field + "' is not supported");
+    private String normalizeRequired(String value, String label) {
+        if (value == null || value.isBlank()) throw new BadRequestException(label + " is required");
+        return value.trim();
     }
 }

@@ -6,4 +6,5 @@ import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.JpaSpecificationExecutor;
 
 public interface EmploymentRecordRepository extends JpaRepository<EmploymentRecord, UUID>, JpaSpecificationExecutor<EmploymentRecord> {
+    boolean existsByEmployeeId(UUID employeeId);
 }

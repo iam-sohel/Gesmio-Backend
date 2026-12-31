@@ -1,12 +1,22 @@
+
 package com.gesmio.platform.announcements.entity;
 
-import jakarta.persistence.*;
+import jakarta.persistence.Column;
+import jakarta.persistence.Entity;
+import jakarta.persistence.GeneratedValue;
+import jakarta.persistence.GenerationType;
+import jakarta.persistence.Id;
+import jakarta.persistence.Table;
 import jakarta.validation.constraints.NotBlank;
+import jakarta.validation.constraints.Size;
+
 import java.time.Instant;
 import java.util.UUID;
+
 import lombok.Getter;
 import lombok.NoArgsConstructor;
 import lombok.Setter;
+
 import org.hibernate.annotations.CreationTimestamp;
 
 @Entity
@@ -21,23 +31,26 @@ public class Announcement {
     @Column(name = "id", nullable = false, updatable = false)
     private UUID id;
 
-    @Column(name = "created_by")
+    @Column(name = "created_by", updatable = false)
     private UUID createdBy;
 
-    @NotBlank
-    @Column(name = "title", length = 255)
+    @NotBlank(message = "Announcement title is required")
+    @Size(max = 255, message = "Title must not exceed 255 characters")
+    @Column(name = "title", nullable = false, length = 255)
     private String title;
 
-    @NotBlank
-    @Column(name = "content")
+    @NotBlank(message = "Announcement content is required")
+    @Column(name = "content", nullable = false, columnDefinition = "text")
     private String content;
 
-    @NotBlank
-    @Column(name = "audience_type", length = 255)
+    @NotBlank(message = "Audience type is required")
+    @Size(max = 255)
+    @Column(name = "audience_type", nullable = false, length = 255)
     private String audienceType = "ALL";
 
-    @NotBlank
-    @Column(name = "status", length = 255)
+    @NotBlank(message = "Announcement status is required")
+    @Size(max = 255)
+    @Column(name = "status", nullable = false, length = 255)
     private String status = "DRAFT";
 
     @Column(name = "publish_at")

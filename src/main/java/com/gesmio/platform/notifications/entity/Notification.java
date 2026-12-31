@@ -1,8 +1,14 @@
 package com.gesmio.platform.notifications.entity;
 
-import jakarta.persistence.*;
+import jakarta.persistence.Column;
+import jakarta.persistence.Entity;
+import jakarta.persistence.GeneratedValue;
+import jakarta.persistence.GenerationType;
+import jakarta.persistence.Id;
+import jakarta.persistence.Table;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotNull;
+import jakarta.validation.constraints.Size;
 import java.time.Instant;
 import java.util.UUID;
 import lombok.Getter;
@@ -23,19 +29,23 @@ public class Notification {
     private UUID id;
 
     @NotNull
-    @Column(name = "recipient_user_id")
+    @Column(name = "recipient_user_id", nullable = false)
     private UUID recipientUserId;
 
+    @Size(max = 255)
     @Column(name = "notification_type", length = 255)
     private String notificationType;
 
     @NotBlank
-    @Column(name = "title", length = 255)
+    @Size(max = 255)
+    @Column(name = "title", nullable = false, length = 255)
     private String title;
 
-    @Column(name = "message")
+    @Size(max = 255)
+    @Column(name = "message", length = 255)
     private String message;
 
+    @Size(max = 255)
     @Column(name = "reference_type", length = 255)
     private String referenceType;
 
@@ -46,6 +56,6 @@ public class Notification {
     private Instant readAt;
 
     @CreationTimestamp
-    @Column(name = "created_at", updatable = false)
+    @Column(name = "created_at", nullable = false, updatable = false)
     private Instant createdAt;
 }

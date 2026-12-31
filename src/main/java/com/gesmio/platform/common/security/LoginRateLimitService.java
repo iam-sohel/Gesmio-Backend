@@ -5,6 +5,7 @@ import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.HexFormat;
+import java.util.Locale;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.scheduling.annotation.Scheduled;
@@ -45,11 +46,15 @@ public class LoginRateLimitService {
     }
 
     public void assertAllowed(String email, String remoteAddress) {
-        String normalizedEmail = email == null ? "" : email.trim().toLowerCase();
+        String normalizedEmail = email == null ? "" : email.trim().toLowerCase(Locale.ROOT);
         String normalizedIp = remoteAddress == null || remoteAddress.isBlank()
                 ? "unknown" : remoteAddress.trim();
 
-        if (recordAttempt("email:" + normalizedEmail) || recordAttempt("ip:" + normalizedIp)) {
+        // Do not use short-circuit evaluation here: both buckets must be incremented
+        // on every attempt, even when the email bucket is already blocked.
+        boolean emailBlocked = recordAttempt("email:" + normalizedEmail);
+        boolean ipBlocked = recordAttempt("ip:" + normalizedIp);
+        if (emailBlocked || ipBlocked) {
             throw new RateLimitExceededException(
                     "Too many login attempts. Try again after 15 minutes.");
         }
@@ -58,7 +63,7 @@ public class LoginRateLimitService {
     @Transactional
     public void clearAfterSuccessfulLogin(String email, String remoteAddress) {
         jdbc.update("DELETE FROM login_rate_limits WHERE bucket_key IN (?, ?)",
-                hash("email:" + (email == null ? "" : email.trim().toLowerCase())),
+                hash("email:" + (email == null ? "" : email.trim().toLowerCase(Locale.ROOT))),
                 hash("ip:" + (remoteAddress == null || remoteAddress.isBlank()
                         ? "unknown" : remoteAddress.trim())));
     }

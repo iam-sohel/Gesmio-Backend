@@ -1,6 +1,6 @@
 package com.gesmio.platform.recruitment.controller;
 
-import com.gesmio.platform.common.crud.PageResponse;
+import com.gesmio.platform.common.dto.PageResponse;
 import com.gesmio.platform.recruitment.service.CandidateDocumentService;
 import com.gesmio.platform.recruitment.entity.CandidateDocument;
 import jakarta.validation.Valid;
@@ -28,7 +28,7 @@ public class CandidateDocumentController {
 
     @GetMapping
     public PageResponse<CandidateDocument> list(@RequestParam Map<String, String> params,
-            @PageableDefault(size = 20) Pageable pageable) {
+                                                @PageableDefault(size = 20) Pageable pageable) {
         return service.list(params, pageable);
     }
 

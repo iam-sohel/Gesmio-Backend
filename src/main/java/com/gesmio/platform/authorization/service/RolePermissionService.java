@@ -3,18 +3,18 @@ package com.gesmio.platform.authorization.service;
 
 import com.gesmio.platform.common.security.QueryRequestGuard;
 import com.gesmio.platform.audit.service.AuditService;
-import com.gesmio.platform.common.crud.PageResponse;
+import com.gesmio.platform.common.dto.PageResponse;
 import com.gesmio.platform.common.exception.BadRequestException;
 import com.gesmio.platform.common.exception.ResourceNotFoundException;
 import com.gesmio.platform.common.security.SecurityUtils;
-import com.gesmio.platform.common.security.EntityMutationGuard;
 import com.gesmio.platform.authorization.entity.RolePermission;
 import com.gesmio.platform.authorization.repository.RolePermissionRepository;
+import com.gesmio.platform.authorization.repository.RoleRepository;
+import com.gesmio.platform.authorization.repository.PermissionRepository;
 import com.gesmio.platform.authorization.repository.UserRoleRepository;
 import com.gesmio.platform.identity.repository.SessionRepository;
 import jakarta.persistence.criteria.Path;
 import jakarta.persistence.criteria.Predicate;
-import java.beans.PropertyDescriptor;
 import java.math.BigDecimal;
 import java.time.Instant;
 import java.time.LocalDate;
@@ -23,8 +23,6 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
-import org.springframework.beans.BeanWrapper;
-import org.springframework.beans.BeanWrapperImpl;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.domain.Specification;
@@ -37,6 +35,7 @@ import org.springframework.transaction.annotation.Transactional;
 public class RolePermissionService {
 
     private static final Set<String> RESERVED_PARAMS = Set.of("page", "size", "sort");
+    private static final Set<String> ALLOWED_FILTERS = Set.of("roleId", "permissionId");
     // Server-managed and credential/security fields are never client-updateable through generic entity binding.
     private static final Set<String> NEVER_COPIED = Set.of(
             "class", "id", "createdAt", "createdBy", "updatedAt", "updatedBy",
@@ -52,26 +51,34 @@ public class RolePermissionService {
     private final AuditService auditService;
     private final UserRoleRepository userRoles;
     private final SessionRepository sessions;
+    private final RoleRepository roles;
+    private final PermissionRepository permissions;
 
     public RolePermissionService(RolePermissionRepository repository, AuditService auditService,
-                                 UserRoleRepository userRoles, SessionRepository sessions) {
+                                 UserRoleRepository userRoles, SessionRepository sessions,
+                                 RoleRepository roles, PermissionRepository permissions) {
         this.repository = repository;
         this.auditService = auditService;
         this.userRoles = userRoles;
         this.sessions = sessions;
+        this.roles = roles;
+        this.permissions = permissions;
     }
 
     @Transactional(readOnly = true)
     public PageResponse<RolePermission> list(Map<String, String> filters, Pageable pageable) {
         QueryRequestGuard.validate(RolePermission.class, filters, pageable);
+        Map<String, String> safeFilters = filters == null ? Map.of() : filters;
         Specification<RolePermission> spec = (root, query, cb) -> {
             List<Predicate> predicates = new ArrayList<>();
-            for (Map.Entry<String, String> entry : filters.entrySet()) {
-                if (RESERVED_PARAMS.contains(entry.getKey())) continue;
-                Path<Object> path;
-                try { path = root.get(entry.getKey()); }
-                catch (IllegalArgumentException ex) { throw new BadRequestException("Unknown filter field: " + entry.getKey()); }
-                predicates.add(cb.equal(path, convert(path.getJavaType(), entry.getKey(), entry.getValue())));
+            for (Map.Entry<String, String> entry : safeFilters.entrySet()) {
+                String field = entry.getKey();
+                if (RESERVED_PARAMS.contains(field)) continue;
+                if (!ALLOWED_FILTERS.contains(field)) throw new BadRequestException("Filtering by '" + field + "' is not supported");
+                String raw = entry.getValue();
+                if (raw == null || raw.isBlank()) throw new BadRequestException("Filter '" + field + "' cannot be empty");
+                Path<?> path = root.get(field);
+                predicates.add(cb.equal(path, convert(path.getJavaType(), field, raw.trim())));
             }
             return cb.and(predicates.toArray(new Predicate[0]));
         };
@@ -85,24 +92,33 @@ public class RolePermissionService {
     }
 
     public RolePermission create(RolePermission entity) {
-        UUID actor = SecurityUtils.currentUserIdOrNull();
-        EntityMutationGuard.prepareForCreate(entity, actor);
+        if (entity == null) throw new BadRequestException("Role permission is required");
+        entity.setId(null);
+        if (entity.getRoleId() == null || entity.getPermissionId() == null) throw new BadRequestException("Role ID and permission ID are required");
+        if (!roles.existsById(entity.getRoleId())) throw new ResourceNotFoundException("Role not found: " + entity.getRoleId());
+        if (!permissions.existsById(entity.getPermissionId())) throw new ResourceNotFoundException("Permission not found: " + entity.getPermissionId());
+        if (repository.existsByRoleIdAndPermissionId(entity.getRoleId(), entity.getPermissionId())) throw new BadRequestException("Permission is already assigned to this role");
         RolePermission saved = repository.save(entity);
         revokeRoleSessions(saved.getRoleId());
-        auditService.record("CREATE", "role_permissions", entityId(saved), "SUCCESS");
+        auditService.record("CREATE", "role_permissions", saved.getId(), "SUCCESS");
         return saved;
     }
 
     public RolePermission update(UUID id, RolePermission patch) {
+        if (patch == null) throw new BadRequestException("Role permission update is required");
         RolePermission existing = get(id);
-        UUID previousRoleId = existing.getRoleId();
-        UUID actor = SecurityUtils.currentUserIdOrNull();
-        EntityMutationGuard.copyMutableNonNullProperties(patch, existing, actor);
-        RolePermission saved = repository.save(existing);
-        revokeRoleSessions(previousRoleId);
-        if (!previousRoleId.equals(saved.getRoleId())) {
-            revokeRoleSessions(saved.getRoleId());
+        UUID oldRoleId = existing.getRoleId();
+        UUID roleId = patch.getRoleId() == null ? existing.getRoleId() : patch.getRoleId();
+        UUID permissionId = patch.getPermissionId() == null ? existing.getPermissionId() : patch.getPermissionId();
+        if (!roles.existsById(roleId)) throw new ResourceNotFoundException("Role not found: " + roleId);
+        if (!permissions.existsById(permissionId)) throw new ResourceNotFoundException("Permission not found: " + permissionId);
+        if (!roleId.equals(oldRoleId) || !permissionId.equals(existing.getPermissionId())) {
+            if (repository.existsByRoleIdAndPermissionId(roleId, permissionId)) throw new BadRequestException("Permission is already assigned to this role");
+            existing.setRoleId(roleId); existing.setPermissionId(permissionId);
         }
+        RolePermission saved = repository.save(existing);
+        revokeRoleSessions(oldRoleId);
+        if (!oldRoleId.equals(saved.getRoleId())) revokeRoleSessions(saved.getRoleId());
         auditService.record("UPDATE", "role_permissions", id, "SUCCESS");
         return saved;
     }
@@ -125,10 +141,10 @@ public class RolePermissionService {
         }
     }
 
-    private UUID entityId(RolePermission entity) {
-        Object id = new BeanWrapperImpl(entity).getPropertyValue("id");
-        return (UUID) id;
-    }
+
+    private static String requiredText(String value, String message) { if (value == null || value.isBlank()) throw new BadRequestException(message); return value.trim(); }
+    private static String requiredUpper(String value, String message) { return requiredText(value, message).toUpperCase(java.util.Locale.ROOT); }
+
 
     private static Object convert(Class<?> target, String field, String raw) {
         try {

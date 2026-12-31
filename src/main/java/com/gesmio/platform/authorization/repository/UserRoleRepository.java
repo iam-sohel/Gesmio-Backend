@@ -15,4 +15,6 @@ public interface UserRoleRepository extends JpaRepository<UserRole, UUID>, JpaSp
     boolean existsByRoleIdAndRevokedAtIsNull(UUID roleId);
 
     boolean existsByRoleId(UUID roleId);
+
+    boolean existsByUserIdAndRoleIdAndRevokedAtIsNull(UUID userId, UUID roleId);
 }

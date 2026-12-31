@@ -1,3 +1,4 @@
+
 package com.gesmio.platform.attendance.controller;
 
 import com.gesmio.platform.attendance.dto.AttendanceDtos.AdjustmentDecision;
@@ -11,6 +12,9 @@ import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 
+/**
+ * Manager, HR and administrator attendance adjustment decisions.
+ */
 @RestController
 @RequestMapping("/api/v1/manager/attendance-adjustments")
 public class ManagerAttendanceController {
@@ -22,7 +26,10 @@ public class ManagerAttendanceController {
     }
 
     @PostMapping("/{id}/decision")
-    public AttendanceAdjustment decide(@PathVariable UUID id, @Valid @RequestBody AdjustmentDecision body) {
+    public AttendanceAdjustment decide(
+            @PathVariable UUID id,
+            @Valid @RequestBody AdjustmentDecision body
+    ) {
         return service.review(id, body);
     }
 }

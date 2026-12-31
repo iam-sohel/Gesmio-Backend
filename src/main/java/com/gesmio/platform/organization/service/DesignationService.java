@@ -1,50 +1,31 @@
 package com.gesmio.platform.organization.service;
 
-
-import com.gesmio.platform.common.security.QueryRequestGuard;
 import com.gesmio.platform.audit.service.AuditService;
-import com.gesmio.platform.common.crud.PageResponse;
+import com.gesmio.platform.common.dto.PageResponse;
 import com.gesmio.platform.common.exception.BadRequestException;
 import com.gesmio.platform.common.exception.ResourceNotFoundException;
-import com.gesmio.platform.common.security.SecurityUtils;
-import com.gesmio.platform.common.security.EntityMutationGuard;
+import com.gesmio.platform.common.security.QueryRequestGuard;
 import com.gesmio.platform.organization.entity.Designation;
 import com.gesmio.platform.organization.repository.DesignationRepository;
-import jakarta.persistence.criteria.Path;
 import jakarta.persistence.criteria.Predicate;
-import java.beans.PropertyDescriptor;
-import java.math.BigDecimal;
-import java.time.Instant;
-import java.time.LocalDate;
 import java.util.ArrayList;
-import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
-import org.springframework.beans.BeanWrapper;
-import org.springframework.beans.BeanWrapperImpl;
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.domain.Specification;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
-/** Entity-specific CRUD implementation for Designation. */
 @Service
 @Transactional
 public class DesignationService {
 
     private static final Set<String> RESERVED_PARAMS = Set.of("page", "size", "sort");
-    // Server-managed and credential/security fields are never client-updateable through generic entity binding.
-    private static final Set<String> NEVER_COPIED = Set.of(
-            "class", "id", "createdAt", "createdBy", "updatedAt", "updatedBy",
-            "passwordHash", "tokenHash", "secret", "secretKey", "recoveryCodes",
-            "mfaSecret", "resetToken", "verifiedAt", "approvedBy", "approvedAt",
-            "uploadedBy", "grantedBy", "revokedAt"
-    );
-    private static final List<String> AUTO_USER_PROPS = List.of(
-            "createdBy", "uploadedBy", "assignedBy", "grantedBy", "requestedBy", "authorUserId", "updatedBy"
-    );
+    private static final Set<String> ALLOWED_FILTERS = Set.of("id", "title", "code");
 
     private final DesignationRepository repository;
     private final AuditService auditService;
@@ -56,73 +37,154 @@ public class DesignationService {
 
     @Transactional(readOnly = true)
     public PageResponse<Designation> list(Map<String, String> filters, Pageable pageable) {
+        if (filters == null || pageable == null) {
+            throw new BadRequestException("Filters and pagination are required");
+        }
         QueryRequestGuard.validate(Designation.class, filters, pageable);
+
         Specification<Designation> spec = (root, query, cb) -> {
-            List<Predicate> predicates = new ArrayList<>();
+            var predicates = new ArrayList<Predicate>();
             for (Map.Entry<String, String> entry : filters.entrySet()) {
-                if (RESERVED_PARAMS.contains(entry.getKey())) continue;
-                Path<Object> path;
-                try { path = root.get(entry.getKey()); }
-                catch (IllegalArgumentException ex) { throw new BadRequestException("Unknown filter field: " + entry.getKey()); }
-                predicates.add(cb.equal(path, convert(path.getJavaType(), entry.getKey(), entry.getValue())));
+                String field = entry.getKey();
+                if (RESERVED_PARAMS.contains(field)) {
+                    continue;
+                }
+                if (!ALLOWED_FILTERS.contains(field)) {
+                    throw new BadRequestException("Filtering by '" + field + "' is not allowed");
+                }
+                String raw = entry.getValue();
+                if (raw == null || raw.isBlank()) {
+                    throw new BadRequestException("Filter value cannot be empty: " + field);
+                }
+                Object value = "id".equals(field)
+                        ? parseUuid(field, raw)
+                        : raw.trim();
+                predicates.add(cb.equal(root.get(field), value));
             }
             return cb.and(predicates.toArray(new Predicate[0]));
         };
+
         Page<Designation> page = repository.findAll(spec, pageable);
         return PageResponse.of(page);
     }
 
     @Transactional(readOnly = true)
     public Designation get(UUID id) {
-        return repository.findById(id).orElseThrow(() -> new ResourceNotFoundException("designations not found: " + id));
+        if (id == null) {
+            throw new BadRequestException("Designation ID is required");
+        }
+        return repository.findById(id)
+                .orElseThrow(() -> new ResourceNotFoundException("Designation not found: " + id));
     }
 
-    public Designation create(Designation entity) {
-        UUID actor = SecurityUtils.currentUserIdOrNull();
-        EntityMutationGuard.prepareForCreate(entity, actor);
-        Designation saved = repository.save(entity);
-        auditService.record("CREATE", "designations", entityId(saved), "SUCCESS");
-        return saved;
+    public Designation create(Designation request) {
+        if (request == null) {
+            throw new BadRequestException("Designation body is required");
+        }
+
+        String title = normalizeRequired(request.getTitle(), "Designation title");
+        String code = normalizeCode(request.getCode());
+        validateLength(title, "Designation title");
+        validateCode(code);
+
+        if (repository.existsByCodeIgnoreCase(code)) {
+            throw new BadRequestException("Designation code already exists: " + code);
+        }
+
+        Designation entity = new Designation();
+        entity.setTitle(title);
+        entity.setCode(code);
+
+        try {
+            Designation saved = repository.saveAndFlush(entity);
+            auditService.record("CREATE", "designations", saved.getId(), "SUCCESS");
+            return saved;
+        } catch (DataIntegrityViolationException ex) {
+            throw new BadRequestException("Designation code already exists or conflicts with existing data");
+        }
     }
 
     public Designation update(UUID id, Designation patch) {
+        if (patch == null) {
+            throw new BadRequestException("Designation body is required");
+        }
         Designation existing = get(id);
-        UUID actor = SecurityUtils.currentUserIdOrNull();
-        EntityMutationGuard.copyMutableNonNullProperties(patch, existing, actor);
-        Designation saved = repository.save(existing);
-        auditService.record("UPDATE", "designations", id, "SUCCESS");
-        return saved;
+        boolean changed = false;
+
+        if (patch.getTitle() != null) {
+            String title = normalizeRequired(patch.getTitle(), "Designation title");
+            validateLength(title, "Designation title");
+            existing.setTitle(title);
+            changed = true;
+        }
+        if (patch.getCode() != null) {
+            String code = normalizeCode(patch.getCode());
+            validateCode(code);
+            if (!code.equalsIgnoreCase(existing.getCode())
+                    && repository.existsByCodeIgnoreCaseAndIdNot(code, id)) {
+                throw new BadRequestException("Designation code already exists: " + code);
+            }
+            existing.setCode(code);
+            changed = true;
+        }
+        if (!changed) {
+            throw new BadRequestException("At least one designation field must be provided");
+        }
+
+        try {
+            Designation saved = repository.saveAndFlush(existing);
+            auditService.record("UPDATE", "designations", id, "SUCCESS");
+            return saved;
+        } catch (DataIntegrityViolationException ex) {
+            throw new BadRequestException("Designation update conflicts with existing data");
+        }
     }
 
     public void delete(UUID id) {
         Designation existing = get(id);
-        repository.delete(existing);
-        repository.flush();
-        auditService.record("DELETE", "designations", id, "SUCCESS");
-    }
-
-    private UUID entityId(Designation entity) {
-        Object id = new BeanWrapperImpl(entity).getPropertyValue("id");
-        return (UUID) id;
-    }
-
-    private static Object convert(Class<?> target, String field, String raw) {
-        try {
-            if (target == String.class) return raw;
-            if (target == UUID.class) return UUID.fromString(raw);
-            if (target == Boolean.class || target == boolean.class) {
-                if (!"true".equalsIgnoreCase(raw) && !"false".equalsIgnoreCase(raw))
-                    throw new IllegalArgumentException("Expected true or false");
-                return Boolean.valueOf(raw);
-            }
-            if (target == Integer.class || target == int.class) return Integer.valueOf(raw);
-            if (target == Long.class || target == long.class) return Long.valueOf(raw);
-            if (target == BigDecimal.class) return new BigDecimal(raw);
-            if (target == LocalDate.class) return LocalDate.parse(raw);
-            if (target == Instant.class) return Instant.parse(raw);
-        } catch (RuntimeException ex) {
-            throw new BadRequestException("Invalid value for filter '" + field + "': " + raw);
+        if (repository.existsEmployeeAssignment(id)) {
+            throw new BadRequestException("Cannot delete designation because employees are assigned to it");
         }
-        throw new BadRequestException("Filtering by '" + field + "' is not supported");
+
+        try {
+            repository.delete(existing);
+            repository.flush();
+            auditService.record("DELETE", "designations", id, "SUCCESS");
+        } catch (DataIntegrityViolationException ex) {
+            throw new BadRequestException("Designation is referenced by other records and cannot be deleted");
+        }
+    }
+
+    private static String normalizeRequired(String value, String field) {
+        if (value == null || value.isBlank()) {
+            throw new BadRequestException(field + " is required");
+        }
+        return value.trim();
+    }
+
+    private static String normalizeCode(String code) {
+        return normalizeRequired(code, "Designation code").toUpperCase(Locale.ROOT);
+    }
+
+    private static void validateLength(String value, String field) {
+        if (value.length() > 255) {
+            throw new BadRequestException(field + " must not exceed 255 characters");
+        }
+    }
+
+    private static void validateCode(String code) {
+        validateLength(code, "Designation code");
+        if (!code.matches("^[A-Z0-9_-]+$")) {
+            throw new BadRequestException(
+                    "Designation code can contain only letters, numbers, underscores and hyphens");
+        }
+    }
+
+    private static UUID parseUuid(String field, String raw) {
+        try {
+            return UUID.fromString(raw.trim());
+        } catch (IllegalArgumentException ex) {
+            throw new BadRequestException("Invalid UUID for filter '" + field + "': " + raw);
+        }
     }
 }

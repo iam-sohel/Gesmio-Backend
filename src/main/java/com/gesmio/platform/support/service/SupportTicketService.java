@@ -1,71 +1,66 @@
 package com.gesmio.platform.support.service;
 
-
-import com.gesmio.platform.common.security.QueryRequestGuard;
 import com.gesmio.platform.audit.service.AuditService;
-import com.gesmio.platform.common.crud.PageResponse;
+import com.gesmio.platform.common.dto.PageResponse;
 import com.gesmio.platform.common.exception.BadRequestException;
 import com.gesmio.platform.common.exception.ResourceNotFoundException;
+import com.gesmio.platform.common.security.QueryRequestGuard;
 import com.gesmio.platform.common.security.SecurityUtils;
-import com.gesmio.platform.common.security.EntityMutationGuard;
 import com.gesmio.platform.support.entity.SupportTicket;
+import com.gesmio.platform.support.repository.SupportCategoryRepository;
 import com.gesmio.platform.support.repository.SupportTicketRepository;
-import jakarta.persistence.criteria.Path;
 import jakarta.persistence.criteria.Predicate;
-import java.beans.PropertyDescriptor;
-import java.math.BigDecimal;
-import java.time.Instant;
-import java.time.LocalDate;
 import java.util.ArrayList;
-import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
-import org.springframework.beans.BeanWrapper;
-import org.springframework.beans.BeanWrapperImpl;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.domain.Specification;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
-/** Entity-specific CRUD implementation for SupportTicket. */
 @Service
 @Transactional
 public class SupportTicketService {
-
-    private static final Set<String> RESERVED_PARAMS = Set.of("page", "size", "sort");
-    // Server-managed and credential/security fields are never client-updateable through generic entity binding.
-    private static final Set<String> NEVER_COPIED = Set.of(
-            "class", "id", "createdAt", "createdBy", "updatedAt", "updatedBy",
-            "passwordHash", "tokenHash", "secret", "secretKey", "recoveryCodes",
-            "mfaSecret", "resetToken", "verifiedAt", "approvedBy", "approvedAt",
-            "uploadedBy", "grantedBy", "revokedAt"
-    );
-    private static final List<String> AUTO_USER_PROPS = List.of(
-            "createdBy", "uploadedBy", "assignedBy", "grantedBy", "requestedBy", "authorUserId", "updatedBy"
-    );
+    private static final Set<String> FILTERS = Set.of("ticketNumber", "requesterEmployeeId", "categoryId", "assignedToUserId", "priority", "status");
+    private static final Set<String> RESERVED = Set.of("page", "size", "sort");
+    private static final Set<String> PRIORITIES = Set.of("LOW", "MEDIUM", "HIGH", "URGENT");
+    private static final Set<String> STATUSES = Set.of("OPEN", "IN_PROGRESS", "WAITING_FOR_REQUESTER", "RESOLVED", "CLOSED");
 
     private final SupportTicketRepository repository;
+    private final SupportCategoryRepository categoryRepository;
     private final AuditService auditService;
 
-    public SupportTicketService(SupportTicketRepository repository, AuditService auditService) {
+    public SupportTicketService(SupportTicketRepository repository, SupportCategoryRepository categoryRepository, AuditService auditService) {
         this.repository = repository;
+        this.categoryRepository = categoryRepository;
         this.auditService = auditService;
     }
 
     @Transactional(readOnly = true)
     public PageResponse<SupportTicket> list(Map<String, String> filters, Pageable pageable) {
-        QueryRequestGuard.validate(SupportTicket.class, filters, pageable);
+        Map<String, String> safe = filters == null ? Map.of() : filters;
+        QueryRequestGuard.validate(SupportTicket.class, safe, pageable);
+        for (String key : safe.keySet()) if (!RESERVED.contains(key) && !FILTERS.contains(key))
+            throw new BadRequestException("Filtering by '" + key + "' is not supported");
         Specification<SupportTicket> spec = (root, query, cb) -> {
-            List<Predicate> predicates = new ArrayList<>();
-            for (Map.Entry<String, String> entry : filters.entrySet()) {
-                if (RESERVED_PARAMS.contains(entry.getKey())) continue;
-                Path<Object> path;
-                try { path = root.get(entry.getKey()); }
-                catch (IllegalArgumentException ex) { throw new BadRequestException("Unknown filter field: " + entry.getKey()); }
-                predicates.add(cb.equal(path, convert(path.getJavaType(), entry.getKey(), entry.getValue())));
-            }
+            var predicates = new ArrayList<Predicate>();
+            safe.forEach((key, raw) -> {
+                if (RESERVED.contains(key)) return;
+                if (raw == null || raw.isBlank()) throw new BadRequestException("Filter '" + key + "' cannot be empty");
+                String value = raw.trim();
+                switch (key) {
+                    case "ticketNumber" -> predicates.add(cb.equal(cb.upper(root.get("ticketNumber")), value.toUpperCase(Locale.ROOT)));
+                    case "requesterEmployeeId" -> predicates.add(cb.equal(root.get("requesterEmployeeId"), parseUuid(key, value)));
+                    case "categoryId" -> predicates.add(cb.equal(root.get("categoryId"), parseUuid(key, value)));
+                    case "assignedToUserId" -> predicates.add(cb.equal(root.get("assignedToUserId"), parseUuid(key, value)));
+                    case "priority" -> predicates.add(cb.equal(root.get("priority"), normalizeEnum(key, value, PRIORITIES)));
+                    case "status" -> predicates.add(cb.equal(root.get("status"), normalizeEnum(key, value, STATUSES)));
+                    default -> throw new BadRequestException("Unsupported filter: " + key);
+                }
+            });
             return cb.and(predicates.toArray(new Predicate[0]));
         };
         Page<SupportTicket> page = repository.findAll(spec, pageable);
@@ -74,55 +69,68 @@ public class SupportTicketService {
 
     @Transactional(readOnly = true)
     public SupportTicket get(UUID id) {
-        return repository.findById(id).orElseThrow(() -> new ResourceNotFoundException("support_tickets not found: " + id));
+        if (id == null) throw new BadRequestException("Support ticket ID is required");
+        return repository.findById(id).orElseThrow(() -> new ResourceNotFoundException("Support ticket not found: " + id));
     }
 
-    public SupportTicket create(SupportTicket entity) {
-        UUID actor = SecurityUtils.currentUserIdOrNull();
-        EntityMutationGuard.prepareForCreate(entity, actor);
+    public SupportTicket create(SupportTicket request) {
+        if (request == null) throw new BadRequestException("Support ticket is required");
+        if (request.getRequesterEmployeeId() == null) throw new BadRequestException("Requester employee ID is required");
+        String subject = required(request.getSubject(), "Subject");
+        String ticketNumber = required(request.getTicketNumber(), "Ticket number");
+        if (subject.length() > 255 || ticketNumber.length() > 255) throw new BadRequestException("Subject and ticket number must not exceed 255 characters");
+        if (repository.existsByTicketNumberIgnoreCase(ticketNumber)) throw new BadRequestException("Ticket number already exists");
+        if (request.getCategoryId() != null && !categoryRepository.existsById(request.getCategoryId()))
+            throw new BadRequestException("Support category does not exist");
+        SupportTicket entity = new SupportTicket();
+        entity.setTicketNumber(ticketNumber);
+        entity.setRequesterEmployeeId(request.getRequesterEmployeeId());
+        entity.setCategoryId(request.getCategoryId());
+        entity.setSubject(subject);
+        entity.setDescription(request.getDescription());
+        entity.setPriority(request.getPriority() == null ? "MEDIUM" : normalizeEnum("priority", request.getPriority(), PRIORITIES));
+        entity.setStatus("OPEN");
+        entity.setAssignedToUserId(null);
+        entity.setResolvedAt(null);
         SupportTicket saved = repository.save(entity);
-        auditService.record("CREATE", "support_tickets", entityId(saved), "SUCCESS");
+        auditService.record("CREATE", "support_tickets", saved.getId(), "SUCCESS");
         return saved;
     }
 
     public SupportTicket update(UUID id, SupportTicket patch) {
-        SupportTicket existing = get(id);
-        UUID actor = SecurityUtils.currentUserIdOrNull();
-        EntityMutationGuard.copyMutableNonNullProperties(patch, existing, actor);
-        SupportTicket saved = repository.save(existing);
+        if (patch == null) throw new BadRequestException("Support ticket update is required");
+        SupportTicket entity = get(id);
+        // Requester, ticket number, assignee, lifecycle state and timestamps are server/workflow managed.
+        if (patch.getCategoryId() != null) {
+            if (!categoryRepository.existsById(patch.getCategoryId())) throw new BadRequestException("Support category does not exist");
+            entity.setCategoryId(patch.getCategoryId());
+        }
+        if (patch.getSubject() != null) entity.setSubject(required(patch.getSubject(), "Subject"));
+        if (patch.getDescription() != null) entity.setDescription(patch.getDescription());
+        if (patch.getPriority() != null) entity.setPriority(normalizeEnum("priority", patch.getPriority(), PRIORITIES));
+        SupportTicket saved = repository.save(entity);
         auditService.record("UPDATE", "support_tickets", id, "SUCCESS");
         return saved;
     }
 
     public void delete(UUID id) {
-        SupportTicket existing = get(id);
-        repository.delete(existing);
+        SupportTicket entity = get(id);
+        repository.delete(entity);
         repository.flush();
         auditService.record("DELETE", "support_tickets", id, "SUCCESS");
     }
 
-    private UUID entityId(SupportTicket entity) {
-        Object id = new BeanWrapperImpl(entity).getPropertyValue("id");
-        return (UUID) id;
+    private UUID parseUuid(String field, String raw) {
+        try { return UUID.fromString(raw); }
+        catch (IllegalArgumentException ex) { throw new BadRequestException("Filter '" + field + "' must be a valid UUID"); }
     }
-
-    private static Object convert(Class<?> target, String field, String raw) {
-        try {
-            if (target == String.class) return raw;
-            if (target == UUID.class) return UUID.fromString(raw);
-            if (target == Boolean.class || target == boolean.class) {
-                if (!"true".equalsIgnoreCase(raw) && !"false".equalsIgnoreCase(raw))
-                    throw new IllegalArgumentException("Expected true or false");
-                return Boolean.valueOf(raw);
-            }
-            if (target == Integer.class || target == int.class) return Integer.valueOf(raw);
-            if (target == Long.class || target == long.class) return Long.valueOf(raw);
-            if (target == BigDecimal.class) return new BigDecimal(raw);
-            if (target == LocalDate.class) return LocalDate.parse(raw);
-            if (target == Instant.class) return Instant.parse(raw);
-        } catch (RuntimeException ex) {
-            throw new BadRequestException("Invalid value for filter '" + field + "': " + raw);
-        }
-        throw new BadRequestException("Filtering by '" + field + "' is not supported");
+    private String normalizeEnum(String field, String raw, Set<String> allowed) {
+        String value = raw == null ? "" : raw.trim().toUpperCase(Locale.ROOT);
+        if (!allowed.contains(value)) throw new BadRequestException("Invalid " + field + ": " + raw);
+        return value;
+    }
+    private String required(String value, String label) {
+        if (value == null || value.isBlank()) throw new BadRequestException(label + " is required");
+        return value.trim();
     }
 }

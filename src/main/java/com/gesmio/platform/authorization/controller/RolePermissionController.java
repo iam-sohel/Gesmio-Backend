@@ -1,6 +1,6 @@
 package com.gesmio.platform.authorization.controller;
 
-import com.gesmio.platform.common.crud.PageResponse;
+import com.gesmio.platform.common.dto.PageResponse;
 import com.gesmio.platform.authorization.service.RolePermissionService;
 import com.gesmio.platform.authorization.entity.RolePermission;
 import jakarta.validation.Valid;

@@ -1,6 +1,6 @@
 package com.gesmio.platform.notifications.controller;
 
-import com.gesmio.platform.common.crud.PageResponse;
+import com.gesmio.platform.common.dto.PageResponse;
 import com.gesmio.platform.common.exception.ResourceNotFoundException;
 import com.gesmio.platform.common.security.SecurityUtils;
 import com.gesmio.platform.notifications.entity.Notification;
@@ -20,7 +20,7 @@ import org.springframework.web.bind.annotation.RestController;
 
 @RestController
 @RequestMapping("/api/v1/me/notifications")
-@Transactional
+@Transactional(readOnly = true)
 public class MeNotificationController {
 
     private final NotificationRepository repository;
@@ -30,32 +30,40 @@ public class MeNotificationController {
     }
 
     @GetMapping
-    @Transactional(readOnly = true)
     public PageResponse<Notification> mine(
-            @PageableDefault(size = 20, sort = "createdAt", direction = Sort.Direction.DESC) Pageable pageable) {
-        return PageResponse.of(repository.findByRecipientUserId(SecurityUtils.currentUserId(), pageable));
+            @PageableDefault(size = 20, sort = "createdAt", direction = Sort.Direction.DESC)
+            Pageable pageable) {
+        return PageResponse.of(
+                repository.findByRecipientUserId(SecurityUtils.currentUserId(), pageable)
+        );
     }
 
     @GetMapping("/unread-count")
-    @Transactional(readOnly = true)
     public Map<String, Long> unreadCount() {
-        return Map.of("unread", repository.countByRecipientUserIdAndReadAtIsNull(SecurityUtils.currentUserId()));
+        return Map.of(
+                "unread",
+                repository.countByRecipientUserIdAndReadAtIsNull(SecurityUtils.currentUserId())
+        );
     }
 
     @PostMapping("/{id}/read")
+    @Transactional
     public Notification markRead(@PathVariable UUID id) {
-        Notification n = repository.findById(id).orElseThrow(() -> new ResourceNotFoundException("Notification not found"));
-        if (!n.getRecipientUserId().equals(SecurityUtils.currentUserId())) {
-            throw new ResourceNotFoundException("Notification not found");
+        UUID currentUserId = SecurityUtils.currentUserId();
+        Notification notification = repository.findById(id)
+                .filter(item -> currentUserId.equals(item.getRecipientUserId()))
+                .orElseThrow(() -> new ResourceNotFoundException("Notification not found"));
+
+        if (notification.getReadAt() == null) {
+            notification.setReadAt(Instant.now());
         }
-        if (n.getReadAt() == null) {
-            n.setReadAt(Instant.now());
-        }
-        return n;
+        return notification;
     }
 
     @PostMapping("/read-all")
+    @Transactional
     public Map<String, Integer> markAllRead() {
-        return Map.of("updated", repository.markAllRead(SecurityUtils.currentUserId(), Instant.now()));
+        int updated = repository.markAllRead(SecurityUtils.currentUserId(), Instant.now());
+        return Map.of("updated", updated);
     }
 }

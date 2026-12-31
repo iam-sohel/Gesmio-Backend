@@ -1,8 +1,8 @@
 package com.gesmio.platform.authorization.controller;
 
-import com.gesmio.platform.common.crud.PageResponse;
 import com.gesmio.platform.authorization.service.PermissionService;
 import com.gesmio.platform.authorization.entity.Permission;
+import com.gesmio.platform.common.dto.PageResponse;
 import jakarta.validation.Valid;
 import java.util.Map;
 import java.util.UUID;
@@ -28,7 +28,7 @@ public class PermissionController {
 
     @GetMapping
     public PageResponse<Permission> list(@RequestParam Map<String, String> params,
-            @PageableDefault(size = 20) Pageable pageable) {
+                                         @PageableDefault(size = 20) Pageable pageable) {
         return service.list(params, pageable);
     }
 

@@ -1,7 +1,7 @@
 package com.gesmio.platform.announcements.controller;
 
-import com.gesmio.platform.common.crud.PageResponse;
 import com.gesmio.platform.announcements.service.AnnouncementTargetService;
+import com.gesmio.platform.common.dto.PageResponse;
 import com.gesmio.platform.announcements.entity.AnnouncementTarget;
 import jakarta.validation.Valid;
 import java.util.Map;
