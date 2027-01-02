@@ -3,11 +3,15 @@ C:\Users\geethikaarla\Desktop\HB\Gesmio-Backend\src\main\java\com\gesmio\platfor
 C:\Users\geethikaarla\Desktop\HB\Gesmio-Backend\src\main\java\com\gesmio\platform\administration\repository\PlatformSettingRepository.java
 C:\Users\geethikaarla\Desktop\HB\Gesmio-Backend\src\main\java\com\gesmio\platform\administration\service\PlatformSettingService.java
 C:\Users\geethikaarla\Desktop\HB\Gesmio-Backend\src\main\java\com\gesmio\platform\announcements\controller\AnnouncementController.java
+C:\Users\geethikaarla\Desktop\HB\Gesmio-Backend\src\main\java\com\gesmio\platform\announcements\controller\AnnouncementEmployeeTargetController.java
 C:\Users\geethikaarla\Desktop\HB\Gesmio-Backend\src\main\java\com\gesmio\platform\announcements\controller\AnnouncementTargetController.java
 C:\Users\geethikaarla\Desktop\HB\Gesmio-Backend\src\main\java\com\gesmio\platform\announcements\entity\Announcement.java
+C:\Users\geethikaarla\Desktop\HB\Gesmio-Backend\src\main\java\com\gesmio\platform\announcements\entity\AnnouncementEmployeeTarget.java
 C:\Users\geethikaarla\Desktop\HB\Gesmio-Backend\src\main\java\com\gesmio\platform\announcements\entity\AnnouncementTarget.java
+C:\Users\geethikaarla\Desktop\HB\Gesmio-Backend\src\main\java\com\gesmio\platform\announcements\repository\AnnouncementEmployeeTargetRepository.java
 C:\Users\geethikaarla\Desktop\HB\Gesmio-Backend\src\main\java\com\gesmio\platform\announcements\repository\AnnouncementRepository.java
 C:\Users\geethikaarla\Desktop\HB\Gesmio-Backend\src\main\java\com\gesmio\platform\announcements\repository\AnnouncementTargetRepository.java
+C:\Users\geethikaarla\Desktop\HB\Gesmio-Backend\src\main\java\com\gesmio\platform\announcements\service\AnnouncementEmployeeTargetService.java
 C:\Users\geethikaarla\Desktop\HB\Gesmio-Backend\src\main\java\com\gesmio\platform\announcements\service\AnnouncementService.java
 C:\Users\geethikaarla\Desktop\HB\Gesmio-Backend\src\main\java\com\gesmio\platform\announcements\service\AnnouncementTargetService.java
 C:\Users\geethikaarla\Desktop\HB\Gesmio-Backend\src\main\java\com\gesmio\platform\attendance\controller\AttendanceAdjustmentController.java
@@ -50,6 +54,7 @@ C:\Users\geethikaarla\Desktop\HB\Gesmio-Backend\src\main\java\com\gesmio\platfor
 C:\Users\geethikaarla\Desktop\HB\Gesmio-Backend\src\main\java\com\gesmio\platform\common\exception\BadRequestException.java
 C:\Users\geethikaarla\Desktop\HB\Gesmio-Backend\src\main\java\com\gesmio\platform\common\exception\BusinessException.java
 C:\Users\geethikaarla\Desktop\HB\Gesmio-Backend\src\main\java\com\gesmio\platform\common\exception\ConflictException.java
+C:\Users\geethikaarla\Desktop\HB\Gesmio-Backend\src\main\java\com\gesmio\platform\common\exception\EmployeeProfileNotLinkedException.java
 C:\Users\geethikaarla\Desktop\HB\Gesmio-Backend\src\main\java\com\gesmio\platform\common\exception\GlobalExceptionHandler.java
 C:\Users\geethikaarla\Desktop\HB\Gesmio-Backend\src\main\java\com\gesmio\platform\common\exception\RateLimitExceededException.java
 C:\Users\geethikaarla\Desktop\HB\Gesmio-Backend\src\main\java\com\gesmio\platform\common\exception\ResourceNotFoundException.java
@@ -71,6 +76,8 @@ C:\Users\geethikaarla\Desktop\HB\Gesmio-Backend\src\main\java\com\gesmio\platfor
 C:\Users\geethikaarla\Desktop\HB\Gesmio-Backend\src\main\java\com\gesmio\platform\documents\service\DocumentService.java
 C:\Users\geethikaarla\Desktop\HB\Gesmio-Backend\src\main\java\com\gesmio\platform\employees\controller\EmployeeController.java
 C:\Users\geethikaarla\Desktop\HB\Gesmio-Backend\src\main\java\com\gesmio\platform\employees\controller\EmploymentRecordController.java
+C:\Users\geethikaarla\Desktop\HB\Gesmio-Backend\src\main\java\com\gesmio\platform\employees\controller\ManagerTeamController.java
+C:\Users\geethikaarla\Desktop\HB\Gesmio-Backend\src\main\java\com\gesmio\platform\employees\controller\MeEmployeeController.java
 C:\Users\geethikaarla\Desktop\HB\Gesmio-Backend\src\main\java\com\gesmio\platform\employees\controller\ReportingRelationshipController.java
 C:\Users\geethikaarla\Desktop\HB\Gesmio-Backend\src\main\java\com\gesmio\platform\employees\entity\Employee.java
 C:\Users\geethikaarla\Desktop\HB\Gesmio-Backend\src\main\java\com\gesmio\platform\employees\entity\EmploymentRecord.java
@@ -79,8 +86,10 @@ C:\Users\geethikaarla\Desktop\HB\Gesmio-Backend\src\main\java\com\gesmio\platfor
 C:\Users\geethikaarla\Desktop\HB\Gesmio-Backend\src\main\java\com\gesmio\platform\employees\repository\EmploymentRecordRepository.java
 C:\Users\geethikaarla\Desktop\HB\Gesmio-Backend\src\main\java\com\gesmio\platform\employees\repository\ReportingRelationshipRepository.java
 C:\Users\geethikaarla\Desktop\HB\Gesmio-Backend\src\main\java\com\gesmio\platform\employees\service\CurrentEmployeeService.java
+C:\Users\geethikaarla\Desktop\HB\Gesmio-Backend\src\main\java\com\gesmio\platform\employees\service\EmployeeScopeService.java
 C:\Users\geethikaarla\Desktop\HB\Gesmio-Backend\src\main\java\com\gesmio\platform\employees\service\EmployeeService.java
 C:\Users\geethikaarla\Desktop\HB\Gesmio-Backend\src\main\java\com\gesmio\platform\employees\service\EmploymentRecordService.java
+C:\Users\geethikaarla\Desktop\HB\Gesmio-Backend\src\main\java\com\gesmio\platform\employees\service\ManagerTeamService.java
 C:\Users\geethikaarla\Desktop\HB\Gesmio-Backend\src\main\java\com\gesmio\platform\employees\service\ReportingRelationshipService.java
 C:\Users\geethikaarla\Desktop\HB\Gesmio-Backend\src\main\java\com\gesmio\platform\GesmioApplication.java
 C:\Users\geethikaarla\Desktop\HB\Gesmio-Backend\src\main\java\com\gesmio\platform\identity\auth\AuthController.java

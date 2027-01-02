@@ -37,6 +37,7 @@ public class LeaveBalanceTransactionService {
     }
 
     public PageResponse<LeaveBalanceTransaction> list(Map<String, String> filters, Pageable pageable) {
+        requirePrivileged();
         if (filters == null || pageable == null) throw new BadRequestException("Filters and pagination are required");
         QueryRequestGuard.validate(LeaveBalanceTransaction.class, filters, pageable);
         Specification<LeaveBalanceTransaction> specification = (root, query, cb) -> {
@@ -62,8 +63,17 @@ public class LeaveBalanceTransactionService {
     }
 
     public LeaveBalanceTransaction get(UUID id) {
+        requirePrivileged();
         if (id == null) throw new BadRequestException("ID is required");
         return repository.findById(id).orElseThrow(() -> new ResourceNotFoundException("leave_balance_transactions not found: " + id));
+    }
+
+    /** Ledger entries expose every employee's balance movements: HR and Admin only. */
+    private static void requirePrivileged() {
+        if (!com.gesmio.platform.common.security.SecurityUtils.isPrivileged()) {
+            throw new org.springframework.security.access.AccessDeniedException(
+                    "Leave balance ledger requires HR or Admin");
+        }
     }
 
     private static Object convert(Class<?> target, String field, String raw) {

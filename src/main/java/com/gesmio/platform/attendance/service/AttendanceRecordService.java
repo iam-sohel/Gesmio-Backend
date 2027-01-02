@@ -1,22 +1,19 @@
-
 package com.gesmio.platform.attendance.service;
 
 import com.gesmio.platform.attendance.entity.AttendanceRecord;
 import com.gesmio.platform.attendance.repository.AttendanceRecordRepository;
-import com.gesmio.platform.audit.service.AuditService;
 import com.gesmio.platform.common.dto.PageResponse;
 import com.gesmio.platform.common.exception.BadRequestException;
 import com.gesmio.platform.common.exception.ResourceNotFoundException;
 import com.gesmio.platform.common.security.QueryRequestGuard;
-import com.gesmio.platform.common.security.SecurityUtils;
-import com.gesmio.platform.employees.entity.Employee;
-import com.gesmio.platform.employees.repository.EmployeeRepository;
+import com.gesmio.platform.employees.service.EmployeeScopeService;
 import jakarta.persistence.criteria.Path;
 import jakarta.persistence.criteria.Predicate;
 import java.math.BigDecimal;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
@@ -26,6 +23,10 @@ import org.springframework.data.jpa.domain.Specification;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+/**
+ * Attendance record reads. Scope is decided by {@link EmployeeScopeService}: ADMIN/HR see all records;
+ * everyone else sees only their own and their active reporting tree's records.
+ */
 @Service
 @Transactional(readOnly = true)
 public class AttendanceRecordService {
@@ -41,15 +42,14 @@ public class AttendanceRecordService {
     );
 
     private final AttendanceRecordRepository repository;
-    private final EmployeeRepository employees;
+    private final EmployeeScopeService scope;
 
     public AttendanceRecordService(
             AttendanceRecordRepository repository,
-            AuditService auditService,
-            EmployeeRepository employees
+            EmployeeScopeService scope
     ) {
         this.repository = repository;
-        this.employees = employees;
+        this.scope = scope;
     }
 
     public PageResponse<AttendanceRecord> list(
@@ -62,16 +62,11 @@ public class AttendanceRecordService {
                 pageable
         );
         Map<String, String> safeFilters = filters == null
-                ? new java.util.HashMap<>() : new java.util.HashMap<>(filters);
-        if (!canReadAll()) {
-            UUID ownEmployeeId = currentEmployeeId();
-            String requestedEmployee = safeFilters.get("employeeId");
-            if (requestedEmployee != null
-                    && !ownEmployeeId.equals(convert(UUID.class, "employeeId", requestedEmployee))) {
-                throw new ResourceNotFoundException("Attendance record not found");
-            }
-            safeFilters.put("employeeId", ownEmployeeId.toString());
-        }
+                ? new HashMap<>() : new HashMap<>(filters);
+
+        // Null means unscoped (ADMIN/HR). Otherwise restrict to readable employees; a mismatched
+        // employeeId filter simply matches nothing, so no record existence is disclosed.
+        final Set<UUID> scopeIds = scope.readableEmployeeIds();
 
         Specification<AttendanceRecord> specification =
                 (root, query, criteriaBuilder) -> {
@@ -103,6 +98,10 @@ public class AttendanceRecordService {
                 );
             }
 
+            if (scopeIds != null) {
+                predicates.add(root.get("employeeId").in(scopeIds));
+            }
+
             return criteriaBuilder.and(
                     predicates.toArray(new Predicate[0])
             );
@@ -124,20 +123,10 @@ public class AttendanceRecordService {
 
         AttendanceRecord record = repository.findById(id)
                 .orElseThrow(() -> new ResourceNotFoundException("Attendance record not found"));
-        if (!canReadAll() && !record.getEmployeeId().equals(currentEmployeeId())) {
+        if (!scope.canReadEmployee(record.getEmployeeId())) {
             throw new ResourceNotFoundException("Attendance record not found");
         }
         return record;
-    }
-
-    private boolean canReadAll() {
-        return SecurityUtils.isPrivileged() || SecurityUtils.hasAuthority("PERM_ATTENDANCE_READ");
-    }
-
-    private UUID currentEmployeeId() {
-        Employee employee = employees.findByUserId(SecurityUtils.currentUserId())
-                .orElseThrow(() -> new ResourceNotFoundException("Employee profile not found"));
-        return employee.getId();
     }
 
     private static Object convert(

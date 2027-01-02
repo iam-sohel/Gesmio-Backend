@@ -104,23 +104,35 @@ public class SecurityConfig {
                         .requestMatchers("/api/v1/products/**").hasAuthority("PERM_PRODUCT_WRITE")
                         // Project/task scoped roles are checked against the database in their services.
                         .requestMatchers("/api/v1/projects/**", "/api/v1/tasks/**").authenticated()
-                        .requestMatchers(HttpMethod.GET, "/api/v1/leave/**").hasAuthority("PERM_LEAVE_READ")
+                        // Leave: policies are org configuration needed to apply; every other GET is an
+                        // organization-wide list and is HR/Admin only. Employees use /me/**, managers use /manager/**.
+                        .requestMatchers(HttpMethod.GET, "/api/v1/leave/leave-policies", "/api/v1/leave/leave-policies/**").hasAuthority("PERM_LEAVE_READ")
+                        .requestMatchers(HttpMethod.GET, "/api/v1/leave/**").hasAnyRole("ADMIN", "HR")
                         .requestMatchers("/api/v1/leave/**").hasAuthority("PERM_LEAVE_WRITE")
-                        .requestMatchers(HttpMethod.GET, "/api/v1/attendance/**").hasAuthority("PERM_ATTENDANCE_READ")
+                        // Attendance: organization-wide GETs and HR/Admin adjustment decisions are HR/Admin only.
+                        // Self-service is /me; manager decisions use the scoped /manager endpoint.
+                        .requestMatchers(HttpMethod.GET, "/api/v1/attendance/**").hasAnyRole("ADMIN", "HR")
+                        .requestMatchers(HttpMethod.POST, "/api/v1/attendance/attendance-adjustments/*/decision").hasAnyRole("ADMIN", "HR")
                         .requestMatchers("/api/v1/attendance/**").hasAuthority("PERM_ATTENDANCE_WRITE")
                         .requestMatchers(HttpMethod.GET, "/api/v1/documents/**").hasAuthority("PERM_DOCUMENT_READ")
                         .requestMatchers("/api/v1/documents/**").hasAuthority("PERM_DOCUMENT_WRITE")
                         .requestMatchers(HttpMethod.GET, "/api/v1/support/**").hasAuthority("PERM_SUPPORT_READ")
                         .requestMatchers("/api/v1/support/**").hasAuthority("PERM_SUPPORT_WRITE")
-                        .requestMatchers(HttpMethod.GET, "/api/v1/employees/**").hasAuthority("PERM_EMPLOYEE_READ")
+                        // Employee directory: listing is HR/Admin only. Single-record reads are
+                        // authenticated and enforced per record by EmployeeScopeService (self, reporting tree, HR/Admin).
+                        .requestMatchers(HttpMethod.GET, "/api/v1/employees/employees").hasAnyRole("ADMIN", "HR")
+                        .requestMatchers(HttpMethod.GET, "/api/v1/employees/employees/**").authenticated()
+                        // Reporting relationships and employment records are organization-wide.
+                        .requestMatchers(HttpMethod.GET, "/api/v1/employees/**").hasAnyRole("ADMIN", "HR")
                         .requestMatchers("/api/v1/employees/**").hasAuthority("PERM_EMPLOYEE_WRITE")
                         .requestMatchers(HttpMethod.GET, "/api/v1/organization/**").hasAuthority("PERM_ORGANIZATION_READ")
                         .requestMatchers("/api/v1/organization/**").hasAuthority("PERM_ORGANIZATION_WRITE")
                         .requestMatchers("/api/v1/recruitment/**").hasAuthority("PERM_RECRUITMENT_ACCESS")
                         .requestMatchers(HttpMethod.GET, "/api/v1/announcements/**").authenticated()
-                        .requestMatchers("/api/v1/announcements/**").hasAuthority("PERM_ANNOUNCEMENT_WRITE")
+                        .requestMatchers("/api/v1/announcements/**").hasAnyAuthority("PERM_ANNOUNCEMENT_WRITE", "ROLE_ADMIN", "ROLE_HR")
 
-                        .requestMatchers("/api/v1/manager/**").hasAuthority("PERM_MANAGER_ACCESS")
+                        // Manager workspace: every read is scoped server-side to the caller's reporting tree.
+                        .requestMatchers("/api/v1/manager/**").hasAnyAuthority("PERM_MANAGER_ACCESS", "ROLE_MANAGER", "ROLE_ADMIN", "ROLE_HR")
 
                         // All remaining endpoints require authentication
                         .anyRequest().authenticated()

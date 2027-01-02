@@ -1,0 +1,4 @@
+-------------------------------------------------------------------------------
+Test set: com.gesmio.platform.announcements.service.AnnouncementServiceVisibilityTest
+-------------------------------------------------------------------------------
+Tests run: 8, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 2.318 s -- in com.gesmio.platform.announcements.service.AnnouncementServiceVisibilityTest

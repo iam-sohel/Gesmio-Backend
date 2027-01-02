@@ -120,7 +120,7 @@ public class SupportTicketService {
     }
 
     public SupportTicket update(UUID id, SupportTicket patch) {
-        if (!SecurityUtils.isPrivileged()) throw new BadRequestException("Only support administrators can update support tickets");
+        if (!SecurityUtils.isPrivileged()) throw new org.springframework.security.access.AccessDeniedException("Only HR or Admin can update support tickets");
         if (patch == null) throw new BadRequestException("Support ticket update is required");
         SupportTicket entity = get(id);
         // Requester, ticket number, assignee, lifecycle state and timestamps are server/workflow managed.
@@ -133,6 +133,40 @@ public class SupportTicketService {
         if (patch.getPriority() != null) entity.setPriority(normalizeEnum("priority", patch.getPriority(), PRIORITIES));
         SupportTicket saved = repository.save(entity);
         auditService.record("UPDATE", "support_tickets", id, "SUCCESS");
+        return saved;
+    }
+
+    /** HR/Admin assign or reassign a ticket to a support user. */
+    public SupportTicket assign(UUID id, UUID assigneeUserId) {
+        if (!SecurityUtils.isPrivileged()) {
+            throw new org.springframework.security.access.AccessDeniedException("Only HR or Admin can assign support tickets");
+        }
+        if (assigneeUserId == null) throw new BadRequestException("Assignee user ID is required");
+        SupportTicket entity = get(id);
+        entity.setAssignedToUserId(assigneeUserId);
+        SupportTicket saved = repository.save(entity);
+        auditService.record("ASSIGN", "support_tickets", id, "SUCCESS");
+        return saved;
+    }
+
+    /** HR/Admin or the currently assigned support user may change the existing lifecycle status. */
+    public SupportTicket changeStatus(UUID id, String requestedStatus) {
+        if (requestedStatus == null || !STATUSES.contains(requestedStatus.trim().toUpperCase(Locale.ROOT))) {
+            throw new BadRequestException("Invalid support ticket status. Allowed values: " + STATUSES);
+        }
+        SupportTicket entity = repository.findById(id)
+                .orElseThrow(() -> new ResourceNotFoundException("Support ticket not found: " + id));
+        boolean privileged = SecurityUtils.isPrivileged();
+        boolean assignedSupportUser = SecurityUtils.currentUserId().equals(entity.getAssignedToUserId());
+        if (!privileged && !assignedSupportUser) {
+            throw new org.springframework.security.access.AccessDeniedException(
+                    "Only HR, Admin, or the assigned support user can change ticket status");
+        }
+        String next = requestedStatus.trim().toUpperCase(Locale.ROOT);
+        entity.setStatus(next);
+        entity.setResolvedAt(("RESOLVED".equals(next) || "CLOSED".equals(next)) ? java.time.Instant.now() : null);
+        SupportTicket saved = repository.save(entity);
+        auditService.record("STATUS_CHANGE", "support_tickets", id, "SUCCESS");
         return saved;
     }
 

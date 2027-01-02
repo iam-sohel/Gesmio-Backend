@@ -30,6 +30,14 @@ public class GlobalExceptionHandler {
         return ProblemDetail.forStatusAndDetail(HttpStatus.BAD_REQUEST, ex.getMessage());
     }
 
+    /** Stable, machine-readable code so clients can branch on an unlinked profile. */
+    @ExceptionHandler(EmployeeProfileNotLinkedException.class)
+    public ProblemDetail profileNotLinked(EmployeeProfileNotLinkedException ex) {
+        ProblemDetail pd = ProblemDetail.forStatusAndDetail(HttpStatus.UNPROCESSABLE_ENTITY, ex.getMessage());
+        pd.setProperty("code", EmployeeProfileNotLinkedException.CODE);
+        return pd;
+    }
+
     @ExceptionHandler(BusinessException.class)
     public ProblemDetail business(BusinessException ex) {
         return ProblemDetail.forStatusAndDetail(HttpStatus.UNPROCESSABLE_ENTITY, ex.getMessage());

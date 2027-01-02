@@ -1,0 +1,17 @@
+C:\Users\geethikaarla\Desktop\HB\Gesmio-Backend\src\test\java\com\gesmio\platform\announcements\service\AnnouncementServiceVisibilityTest.java
+C:\Users\geethikaarla\Desktop\HB\Gesmio-Backend\src\test\java\com\gesmio\platform\authorization\service\RoleServiceTest.java
+C:\Users\geethikaarla\Desktop\HB\Gesmio-Backend\src\test\java\com\gesmio\platform\common\security\EntityMutationGuardTest.java
+C:\Users\geethikaarla\Desktop\HB\Gesmio-Backend\src\test\java\com\gesmio\platform\common\security\QueryRequestGuardTest.java
+C:\Users\geethikaarla\Desktop\HB\Gesmio-Backend\src\test\java\com\gesmio\platform\documents\service\DocumentPermissionServiceTest.java
+C:\Users\geethikaarla\Desktop\HB\Gesmio-Backend\src\test\java\com\gesmio\platform\employees\service\EmployeeScopeServiceTest.java
+C:\Users\geethikaarla\Desktop\HB\Gesmio-Backend\src\test\java\com\gesmio\platform\employees\service\EmployeeServiceAuthorizationTest.java
+C:\Users\geethikaarla\Desktop\HB\Gesmio-Backend\src\test\java\com\gesmio\platform\GesmioBackendApplicationTests.java
+C:\Users\geethikaarla\Desktop\HB\Gesmio-Backend\src\test\java\com\gesmio\platform\identity\auth\AuthServiceTest.java
+C:\Users\geethikaarla\Desktop\HB\Gesmio-Backend\src\test\java\com\gesmio\platform\identity\auth\JwtServiceTest.java
+C:\Users\geethikaarla\Desktop\HB\Gesmio-Backend\src\test\java\com\gesmio\platform\identity\auth\MfaServiceTest.java
+C:\Users\geethikaarla\Desktop\HB\Gesmio-Backend\src\test\java\com\gesmio\platform\identity\service\PasswordResetTokenServiceTest.java
+C:\Users\geethikaarla\Desktop\HB\Gesmio-Backend\src\test\java\com\gesmio\platform\identity\service\SessionServiceTest.java
+C:\Users\geethikaarla\Desktop\HB\Gesmio-Backend\src\test\java\com\gesmio\platform\identity\service\UserServiceTest.java
+C:\Users\geethikaarla\Desktop\HB\Gesmio-Backend\src\test\java\com\gesmio\platform\notifications\email\EmailTemplateServiceSecurityTest.java
+C:\Users\geethikaarla\Desktop\HB\Gesmio-Backend\src\test\java\com\gesmio\platform\notifications\email\EmailTemplateServiceTest.java
+C:\Users\geethikaarla\Desktop\HB\Gesmio-Backend\src\test\java\com\gesmio\platform\TestAuth.java
