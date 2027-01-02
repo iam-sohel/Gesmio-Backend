@@ -15,6 +15,7 @@ import com.gesmio.platform.common.exception.ConflictException;
 import com.gesmio.platform.common.exception.ResourceNotFoundException;
 import com.gesmio.platform.common.security.SecurityUtils;
 import com.gesmio.platform.employees.entity.Employee;
+import com.gesmio.platform.employees.service.EmployeeScopeService;
 import com.gesmio.platform.notifications.service.NotificationPublisher;
 import java.time.Duration;
 import java.time.Instant;
@@ -24,6 +25,7 @@ import java.util.Locale;
 import java.util.UUID;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.data.domain.Pageable;
+import org.springframework.security.access.AccessDeniedException;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -43,6 +45,7 @@ public class AttendanceService {
     private final AttendanceAdjustmentRepository adjustments;
     private final NotificationPublisher notifications;
     private final AuditService audit;
+    private final EmployeeScopeService scope;
     private final ZoneId zone;
 
     public AttendanceService(
@@ -50,12 +53,14 @@ public class AttendanceService {
             AttendanceAdjustmentRepository adjustments,
             NotificationPublisher notifications,
             AuditService audit,
+            EmployeeScopeService scope,
             @Value("${app.timezone}") String timezone
     ) {
         this.records = records;
         this.adjustments = adjustments;
         this.notifications = notifications;
         this.audit = audit;
+        this.scope = scope;
         this.zone = ZoneId.of(timezone);
     }
 
@@ -287,6 +292,17 @@ public class AttendanceService {
         if (!STATUS_PENDING.equalsIgnoreCase(adjustment.getStatus())) {
             throw new ConflictException(
                     "Adjustment already " + adjustment.getStatus()
+            );
+        }
+
+        // Approval authority: HR/Admin, or the employee's active direct manager.
+        // A manager may not decide adjustments belonging to someone outside their direct reports.
+        AttendanceRecord subject = records.findById(adjustment.getAttendanceRecordId())
+                .orElseThrow(() -> new ResourceNotFoundException("Attendance record not found"));
+        if (!SecurityUtils.isPrivileged()
+                && !scope.isDirectReportOfCurrentUser(subject.getEmployeeId())) {
+            throw new AccessDeniedException(
+                    "Only the direct manager, HR or an admin can decide this adjustment"
             );
         }
 

@@ -5,6 +5,7 @@ import com.gesmio.platform.common.dto.PageResponse;
 import com.gesmio.platform.common.exception.BadRequestException;
 import com.gesmio.platform.common.exception.ResourceNotFoundException;
 import com.gesmio.platform.common.security.QueryRequestGuard;
+import com.gesmio.platform.common.security.SecurityUtils;
 import com.gesmio.platform.employees.entity.Employee;
 import com.gesmio.platform.employees.repository.EmployeeRepository;
 import jakarta.persistence.criteria.Predicate;
@@ -17,6 +18,7 @@ import java.util.UUID;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.domain.Specification;
+import org.springframework.security.access.AccessDeniedException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -28,14 +30,20 @@ public class EmployeeService {
     private static final Set<String> STATUSES = Set.of("ACTIVE", "INACTIVE", "ON_LEAVE", "TERMINATED");
     private final EmployeeRepository repository;
     private final AuditService auditService;
+    private final EmployeeScopeService scope;
 
-    public EmployeeService(EmployeeRepository repository, AuditService auditService) {
+    public EmployeeService(EmployeeRepository repository, AuditService auditService, EmployeeScopeService scope) {
         this.repository = repository;
         this.auditService = auditService;
+        this.scope = scope;
     }
 
+    /** Organization-wide directory: HR and Admin only. */
     @Transactional(readOnly = true)
     public PageResponse<Employee> list(Map<String, String> filters, Pageable pageable) {
+        if (!SecurityUtils.isPrivileged()) {
+            throw new AccessDeniedException("Organization-wide employee listing requires HR or Admin");
+        }
         Map<String, String> safe = filters == null ? Map.of() : filters;
         QueryRequestGuard.validate(Employee.class, safe, pageable);
         validateFilterKeys(safe);
@@ -62,13 +70,18 @@ public class EmployeeService {
         return PageResponse.of(page);
     }
 
+    /** Single record: HR/Admin, the employee themself, or an employee within the caller's reporting tree. */
     @Transactional(readOnly = true)
     public Employee get(UUID id) {
         if (id == null) throw new BadRequestException("Employee ID is required");
-        return repository.findById(id).orElseThrow(() -> new ResourceNotFoundException("Employee not found: " + id));
+        if (!scope.canReadEmployeeProfile(id)) {
+            throw new AccessDeniedException("You are not authorized to view this employee profile");
+        }
+        return find(id);
     }
 
     public Employee create(Employee request) {
+        requirePrivilegedEmployeeManagement();
         if (request == null) throw new BadRequestException("Employee request is required");
         String code = employeeCode(request.getEmployeeCode());
         if (repository.existsByEmployeeCodeIgnoreCase(code)) throw new BadRequestException("Employee code already exists: " + code);
@@ -87,8 +100,9 @@ public class EmployeeService {
     }
 
     public Employee update(UUID id, Employee patch) {
+        requirePrivilegedEmployeeManagement();
         if (patch == null) throw new BadRequestException("Employee update request is required");
-        Employee entity = get(id);
+        Employee entity = find(id);
         if (patch.getEmployeeCode() != null) {
             String code = employeeCode(patch.getEmployeeCode());
             if (!code.equalsIgnoreCase(entity.getEmployeeCode()) && repository.existsByEmployeeCodeIgnoreCaseAndIdNot(code, id))
@@ -109,10 +123,23 @@ public class EmployeeService {
     }
 
     public void delete(UUID id) {
-        Employee entity = get(id);
+        requirePrivilegedEmployeeManagement();
+        Employee entity = find(id);
         repository.delete(entity);
         repository.flush();
         auditService.record("DELETE", "employees", id, "SUCCESS");
+    }
+
+    private void requirePrivilegedEmployeeManagement() {
+        if (!SecurityUtils.isPrivileged()) {
+            throw new AccessDeniedException("Employee directory management requires HR or Admin");
+        }
+    }
+
+    /** Unscoped lookup used by privileged employee-management write paths. */
+    private Employee find(UUID id) {
+        if (id == null) throw new BadRequestException("Employee ID is required");
+        return repository.findById(id).orElseThrow(() -> new ResourceNotFoundException("Employee not found: " + id));
     }
 
     private void validateFilterKeys(Map<String, String> filters) {

@@ -1,0 +1,17 @@
+com\gesmio\platform\identity\service\SessionServiceTest.class
+com\gesmio\platform\notifications\email\EmailTemplateServiceTest.class
+com\gesmio\platform\authorization\service\RoleServiceTest.class
+com\gesmio\platform\common\security\EntityMutationGuardTest.class
+com\gesmio\platform\common\security\QueryRequestGuardTest.class
+com\gesmio\platform\employees\service\EmployeeScopeServiceTest.class
+com\gesmio\platform\TestAuth.class
+com\gesmio\platform\identity\service\UserServiceTest.class
+com\gesmio\platform\identity\auth\AuthServiceTest.class
+com\gesmio\platform\employees\service\EmployeeServiceAuthorizationTest.class
+com\gesmio\platform\GesmioBackendApplicationTests.class
+com\gesmio\platform\identity\service\PasswordResetTokenServiceTest.class
+com\gesmio\platform\documents\service\DocumentPermissionServiceTest.class
+com\gesmio\platform\identity\auth\MfaServiceTest.class
+com\gesmio\platform\notifications\email\EmailTemplateServiceSecurityTest.class
+com\gesmio\platform\identity\auth\JwtServiceTest.class
+com\gesmio\platform\announcements\service\AnnouncementServiceVisibilityTest.class

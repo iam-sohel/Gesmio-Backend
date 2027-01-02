@@ -5,6 +5,7 @@ import com.gesmio.platform.attendance.dto.AttendanceDtos.AdjustmentRequest;
 import com.gesmio.platform.attendance.dto.AttendanceDtos.CheckInRequest;
 import com.gesmio.platform.attendance.entity.AttendanceAdjustment;
 import com.gesmio.platform.attendance.entity.AttendanceRecord;
+import com.gesmio.platform.attendance.service.AttendanceAdjustmentService;
 import com.gesmio.platform.attendance.service.AttendanceService;
 import com.gesmio.platform.common.dto.PageResponse;
 import com.gesmio.platform.common.exception.BadRequestException;
@@ -31,13 +32,16 @@ public class MeAttendanceController {
     private static final int MAX_HISTORY_DAYS = 366;
 
     private final AttendanceService service;
+    private final AttendanceAdjustmentService adjustments;
     private final CurrentEmployeeService currentEmployee;
 
     public MeAttendanceController(
             AttendanceService service,
+            AttendanceAdjustmentService adjustments,
             CurrentEmployeeService currentEmployee
     ) {
         this.service = service;
+        this.adjustments = adjustments;
         this.currentEmployee = currentEmployee;
     }
 
@@ -128,5 +132,14 @@ public class MeAttendanceController {
                 currentEmployee.require(),
                 body
         );
+    }
+
+    /** The caller's own attendance adjustment requests and their statuses. */
+    @GetMapping("/adjustments")
+    public PageResponse<AttendanceAdjustment> myAdjustments(
+            @PageableDefault(size = 20, sort = "createdAt", direction = Sort.Direction.DESC)
+            Pageable pageable
+    ) {
+        return adjustments.myAdjustments(currentEmployee.require(), pageable);
     }
 }
